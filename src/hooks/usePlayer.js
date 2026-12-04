@@ -190,11 +190,18 @@ export function usePlayer() {
   const play = (query, index = null, play_next = false) => apiCall('/play', 'POST', { query, index, play_next });
   const clearQueue = () => apiCall('/queue/clear', 'POST');
   const summon = () => apiCall('/summon', 'POST');
-  const pause = () => apiCall('/pause', 'POST');
+  const pause = () => apiCall('/pause', 'POST').then((res) => {
+    if (res?.summoned) {
+      fetchListeners();
+      fetchStatus();
+      if (window.showToastCallback) window.showToastCallback('🔊 Bot conectado a tu canal de voz');
+    }
+    return res;
+  });
   const skip = () => apiCall('/skip', 'POST');
   const prev = () => apiCall('/prev', 'POST');
   const stop = () => apiCall('/stop', 'POST');
-  const setVolume = (vol) => apiCall('/volume', 'POST', { volume: parseInt(vol) });
+  const setVolume = (vol, silent = false) => apiCall('/volume', 'POST', { volume: parseInt(vol), silent: Boolean(silent) });
   const seek = (pos) => apiCall('/seek', 'POST', { position: parseInt(pos) });
   const search = async (q) => {
     const key = (q || '').trim().toLowerCase();

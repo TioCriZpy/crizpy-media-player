@@ -6,6 +6,8 @@ import { useAuth } from './hooks/useAuth';
 
 import { usePlaylists } from './hooks/usePlaylists';
 
+import { useVoiceCommand } from './hooks/useVoiceCommand';
+
 import './App.css';
 
 
@@ -1029,6 +1031,12 @@ function App() {
 
   };
 
+  const voice = useVoiceCommand({
+    currentVolume: player.status?.volume,
+    setVolume: player.setVolume,
+    onToast: showToast,
+  });
+
 
 
   const requireAuth = (fn) => {
@@ -1111,6 +1119,14 @@ function App() {
 
           break;
 
+        case 'KeyM':
+
+          e.preventDefault();
+
+          voice.toggleVoice();
+
+          break;
+
       }
 
     };
@@ -1119,7 +1135,7 @@ function App() {
 
     return () => window.removeEventListener('keydown', handleKeyDown);
 
-  }, [auth.user, player]);
+  }, [auth.user, player, voice.toggleVoice]);
 
 
 
@@ -2930,7 +2946,13 @@ function App() {
   <div id="wmp-bottom-area" style={{ flexShrink: 0 }}>
     <div id="bottom-info-bar">
       <span id="time-current">0:00</span>
-      <marquee scrollAmount="3" id="bottom-marquee">Hecho por: TioCriZpy</marquee>
+      <marquee scrollAmount="3" id="bottom-marquee">
+        {voice.voiceState === 'listening'
+          ? '🎙️ Escuchando comando de voz... (habla ahora)'
+          : voice.voiceState === 'processing'
+            ? '⏳ Procesando comando de voz...'
+            : 'Hecho por: TioCriZpy'}
+      </marquee>
       <span id="time-total">0:00</span>
     </div>
     <div id="controls-row">
@@ -2984,6 +3006,21 @@ function App() {
       </div>
       <button className={`toggle-btn ${player.status?.shuffle ? `active` : ``}`} title={player.status?.shuffle ? `Aleatorio: ON` : `Aleatorio: OFF`} onClick={requireAuth(player.toggleShuffle)}>🔀</button>
       <button className={`toggle-btn ${player.status?.repeat ? `active` : ``}`} title={player.status?.repeat ? `Repetir: ON` : `Repetir: OFF`} onClick={requireAuth(player.toggleRepeat)}>🔁</button>
+      <button
+        id="btn-voice"
+        className={`toggle-btn voice-btn ${voice.voiceState}`}
+        title={
+          voice.voiceState === 'listening'
+            ? 'Escuchando... (Click o M para enviar/cancelar)'
+            : voice.voiceState === 'processing'
+              ? 'Procesando comando...'
+              : 'Comando de voz (Tecla M)'
+        }
+        disabled={voice.voiceState === 'processing'}
+        onClick={requireAuth(voice.toggleVoice)}
+      >
+        {voice.voiceState === 'processing' ? '⏳' : '🎙️'}
+      </button>
       <div id="progress-section">
         <input type="range" id="seek-slider" min="0" max="100" defaultValue="0" onMouseDown={(e) => { e.target.dataset.isSeeking = `true`; }} onTouchStart={(e) => { e.target.dataset.isSeeking = `true`; }} onChange={(e) => { e.target.style.setProperty(`--val`, `${e.target.value}%`); }} onMouseUp={requireAuth((e) => { e.target.dataset.isSeeking = ``; let t = e.target.dataset.duration || 0; t > 0 && player.seek((e.target.value / 100) * (t / 1e3)); })} onTouchEnd={requireAuth((e) => { e.target.dataset.isSeeking = ``; let t = e.target.dataset.duration || 0; t > 0 && player.seek((e.target.value / 100) * (t / 1e3)); })} />
       </div>

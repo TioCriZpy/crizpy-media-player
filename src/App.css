@@ -151,3 +151,24 @@ body[data-theme="oscuro"] .xp-welcome-text {
 .mini-expand-btn:hover {
   filter: brightness(1.15);
 }
+
+/* Voice Command Button */
+.voice-btn.listening {
+  background: linear-gradient(to bottom, #ff7b7b 0%, #ef4444 55%, #b91c1c 100%) !important;
+  color: white !important;
+  border-color: #fecaca !important;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.9) !important;
+  animation: pulse-voice 1s infinite;
+}
+
+.voice-btn.processing {
+  background: linear-gradient(to bottom, #7bb8ff 0%, #2563eb 55%, #1d4ed8 100%) !important;
+  color: white !important;
+  border-color: #bfdbfe !important;
+  cursor: wait;
+}
+
+@keyframes pulse-voice {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 6px rgba(239, 68, 68, 0.7); }
+  50% { transform: scale(1.12); box-shadow: 0 0 14px rgba(249, 152, 57, 0.95); }
+}
