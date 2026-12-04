@@ -161,6 +161,9 @@ export function useVoiceCommand({ currentVolume, setVolume, onToast }) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     const ctx = new AudioCtx();
     audioCtxRef.current = ctx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     playBeep(ctx, 880, 0, 0.08);
     playBeep(ctx, 1318, 0.07, 0.11);
 
@@ -180,8 +183,8 @@ export function useVoiceCommand({ currentVolume, setVolume, onToast }) {
     const samples = new Float32Array(analyser.fftSize);
 
     let heardSpeech = false;
-    let silenceMs = 0;
-    startedAtRef.current = Date.now();
+    let lastSpeechAt = Date.now();
+    startedAtRef.current = lastSpeechAt;
 
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) chunks.push(ev.data);
@@ -220,14 +223,14 @@ export function useVoiceCommand({ currentVolume, setVolume, onToast }) {
       for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
       const rms = Math.sqrt(sum / samples.length);
 
-      const elapsed = Date.now() - startedAtRef.current;
+      const now = Date.now();
+      const elapsed = now - startedAtRef.current;
       if (rms > 0.011) {
         heardSpeech = true;
-        silenceMs = 0;
-      } else if (heardSpeech) {
-        silenceMs += 60;
+        lastSpeechAt = now;
       }
 
+      const silenceMs = now - lastSpeechAt;
       if (heardSpeech && elapsed > 450 && silenceMs >= 950) {
         stopListening(false);
       } else if (!heardSpeech && elapsed >= 4500) {
