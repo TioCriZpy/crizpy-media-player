@@ -172,3 +172,8 @@ body[data-theme="oscuro"] .xp-welcome-text {
   0%, 100% { transform: scale(1); box-shadow: 0 0 6px rgba(239, 68, 68, 0.7); }
   50% { transform: scale(1.12); box-shadow: 0 0 14px rgba(249, 152, 57, 0.95); }
 }
+
+.wake-btn.loading {
+  cursor: wait;
+  opacity: 0.75;
+}

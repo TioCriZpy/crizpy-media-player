@@ -109,6 +109,12 @@ backup/
 *.node
 *.wasm
 
+# === Wake Word base ONNX (copiados en postinstall/prebuild) ===
+public/openwakeword/models/melspectrogram.onnx
+public/openwakeword/models/embedding_model.onnx
+public/openwakeword/models/silero_vad.onnx
+public/openwakeword/models/hey_jarvis_v0.1.onnx
+
 # === Sistema operativo e IDEs ===
 .DS_Store
 ._*

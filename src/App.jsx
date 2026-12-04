@@ -8,6 +8,8 @@ import { usePlaylists } from './hooks/usePlaylists';
 
 import { useVoiceCommand } from './hooks/useVoiceCommand';
 
+import { useWakeWord } from './hooks/useWakeWord';
+
 import './App.css';
 
 
@@ -1034,6 +1036,12 @@ function App() {
   const voice = useVoiceCommand({
     currentVolume: player.status?.volume,
     setVolume: player.setVolume,
+    onToast: showToast,
+  });
+
+  const wake = useWakeWord({
+    voiceState: voice.voiceState,
+    onWakeDetected: voice.startVoice,
     onToast: showToast,
   });
 
@@ -2951,7 +2959,9 @@ function App() {
           ? '🎙️ Escuchando comando de voz... (habla ahora)'
           : voice.voiceState === 'processing'
             ? '⏳ Procesando comando de voz...'
-            : 'Hecho por: TioCriZpy'}
+            : wake.wakeEnabled
+              ? `👂 Manos libres activo — Di "${wake.wakeLabel}"`
+              : 'Hecho por: TioCriZpy'}
       </marquee>
       <span id="time-total">0:00</span>
     </div>
@@ -3020,6 +3030,19 @@ function App() {
         onClick={requireAuth(voice.toggleVoice)}
       >
         {voice.voiceState === 'processing' ? '⏳' : '🎙️'}
+      </button>
+      <button
+        id="btn-wake"
+        className={`toggle-btn wake-btn ${wake.wakeEnabled ? 'active' : ''} ${wake.wakeLoading ? 'loading' : ''}`}
+        title={
+          wake.wakeEnabled
+            ? `Manos libres activo ("${wake.wakeLabel}") — Click para apagar`
+            : 'Activar escucha continua "Ok CriZpy"'
+        }
+        disabled={wake.wakeLoading}
+        onClick={requireAuth(wake.toggleWakeWord)}
+      >
+        {wake.wakeLoading ? '⏳' : '👂'}
       </button>
       <div id="progress-section">
         <input type="range" id="seek-slider" min="0" max="100" defaultValue="0" onMouseDown={(e) => { e.target.dataset.isSeeking = `true`; }} onTouchStart={(e) => { e.target.dataset.isSeeking = `true`; }} onChange={(e) => { e.target.style.setProperty(`--val`, `${e.target.value}%`); }} onMouseUp={requireAuth((e) => { e.target.dataset.isSeeking = ``; let t = e.target.dataset.duration || 0; t > 0 && player.seek((e.target.value / 100) * (t / 1e3)); })} onTouchEnd={requireAuth((e) => { e.target.dataset.isSeeking = ``; let t = e.target.dataset.duration || 0; t > 0 && player.seek((e.target.value / 100) * (t / 1e3)); })} />

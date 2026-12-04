@@ -238,8 +238,15 @@ export function useVoiceCommand({ currentVolume, setVolume, onToast }) {
     }, 60);
   }, [cleanupCapture, currentVolume, onToast, restoreVolume, sendAudio, setVolume, stopListening, updateState]);
 
+  const startVoice = useCallback(() => {
+    if (stateRef.current === 'idle') {
+      return startListening();
+    }
+  }, [startListening]);
+
   return {
     voiceState,
     toggleVoice: startListening,
+    startVoice,
   };
 }
