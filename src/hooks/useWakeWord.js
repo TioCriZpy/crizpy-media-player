@@ -55,8 +55,10 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
       ortWasmPath: ORT_WASM_CDN,
       keywords: [keyword],
       modelFiles,
-      detectionThreshold: 0.55,
+      detectionThreshold: hasCustom ? 0.25 : 0.5,
+      vadHangoverFrames: 20,
       cooldownMs: 2500,
+      debug: localStorage.getItem('wake_debug') === '1',
     });
 
     engine.on('detect', async () => {
