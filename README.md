@@ -6,6 +6,24 @@
 
 ---
 
+## 📸 Capturas
+
+### Reproductor Clásico (Windows XP Luna)
+![CriZpy Media Player - Tema Clásico](docs/screenshots/player-classic.png)
+
+<details>
+  <summary>Ver más capturas (Tema Oscuro y Login Windows XP)</summary>
+
+  #### Tema Oscuro
+  ![CriZpy Media Player - Tema Oscuro](docs/screenshots/player-dark.png)
+
+  #### Inicio de sesión estilo Windows XP
+  ![CriZpy Media Player - Login XP](docs/screenshots/login-xp.png)
+
+</details>
+
+---
+
 ## ✨ Características
 
 - **Estética Windows XP Luna / WMP 9–10:**
