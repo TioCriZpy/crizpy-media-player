@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 const API_BASE = '/api';
 const WS_PROTOCOL = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -7,6 +7,14 @@ const API_KEY = import.meta.env.VITE_API_KEY || '';
 const searchCache = new Map();
 const SEARCH_CACHE_TTL_MS = 600 * 1000; // 10 minutos
 
+function formatProgressTime(ms) {
+  if (!ms || ms < 0) return '0:00';
+  const sTotal = Math.floor(ms / 1000);
+  const m = Math.floor(sTotal / 60);
+  const s = sTotal % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
 export function usePlayer() {
   const [isConnected, setIsConnected] = useState(false);
   const [status, setStatus] = useState(null);
@@ -14,9 +22,35 @@ export function usePlayer() {
   const [queue, setQueue] = useState([]);
   const [history, setHistory] = useState([]);
   const [activityLog, setActivityLog] = useState([]);
-  const [progress, setProgress] = useState({ position: 0, duration: 0 });
+  const [progress] = useState({ position: 0, duration: 0 });
   const [listeners, setListeners] = useState([]);
   const [channelName, setChannelName] = useState('');
+
+  const progressRef = useRef({ position: 0, duration: 0 });
+
+  const syncProgressDom = (posMs, durMs) => {
+    const pos = Math.max(0, posMs || 0);
+    const dur = Math.max(0, durMs || 0);
+    progressRef.current = { position: pos, duration: dur };
+
+    const timeCur = document.getElementById('time-current');
+    const timeTot = document.getElementById('time-total');
+    const slider = document.getElementById('seek-slider');
+    const npTime = document.getElementById('np-time-total');
+
+    if (timeCur) timeCur.innerText = formatProgressTime(pos);
+    if (timeTot) timeTot.innerText = formatProgressTime(dur);
+    if (npTime) npTime.innerText = formatProgressTime(dur);
+
+    if (slider) {
+      slider.dataset.duration = String(dur);
+      if (slider.dataset.isSeeking !== 'true') {
+        const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
+        slider.value = pct;
+        slider.style.setProperty('--val', `${pct}%`);
+      }
+    }
+  };
 
   useEffect(() => {
     let ws;
@@ -30,7 +64,6 @@ export function usePlayer() {
 
       ws.onopen = () => {
         setIsConnected(true);
-        // Sincronizar estado inicial por REST
         fetchStatus();
         fetchNowPlaying();
         fetchQueue();
@@ -43,38 +76,12 @@ export function usePlayer() {
         try {
           const payload = JSON.parse(event.data);
           const { type, data } = payload;
-          
+
           if (type === 'progress') {
-            const pos = data.position_ms || 0;
-            const dur = data.duration_ms || 0;
-            // Actualización directa al DOM para evitar re-renders masivos
-            const formatTime = (ms) => {
-              if (!ms) return '0:00';
-              const sTotal = Math.floor(ms / 1000);
-              const m = Math.floor(sTotal / 60);
-              const s = sTotal % 60;
-              return `${m}:${s < 10 ? '0' : ''}${s}`;
-            };
-            
-            const timeCur = document.getElementById('time-current');
-            const timeTot = document.getElementById('time-total');
-            const slider = document.getElementById('seek-slider');
-            const npTime = document.getElementById('np-time-total');
-            
-            if (timeCur) timeCur.innerText = formatTime(pos);
-            if (timeTot) timeTot.innerText = formatTime(dur);
-            if (npTime) npTime.innerText = formatTime(dur);
-            
-            if (slider && slider.dataset.isSeeking !== 'true') {
-              const pct = dur > 0 ? (pos / dur) * 100 : 0;
-              slider.value = pct;
-              slider.style.setProperty('--val', `${pct}%`);
-              slider.dataset.duration = dur; // Guardamos para el seek
-            } else if (slider) {
-              slider.dataset.duration = dur; // Solo guardar duración sin mover
-            }
+            syncProgressDom(data.position_ms || 0, data.duration_ms || 0);
           } else if (type === 'track_change') {
             setNowPlaying(data);
+            syncProgressDom(0, data?.duration_ms || 0);
           } else if (type === 'queue_update') {
             setQueue(data || []);
           } else if (type === 'history_update') {
@@ -99,27 +106,50 @@ export function usePlayer() {
             fetchListeners();
           }
         } catch (e) {
-          console.error("Error parseando WS:", e);
+          console.error('Error parseando WS:', e);
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         setIsConnected(false);
         if (!isMounted) return;
-        // Intentar reconectar en 3 segundos si se cae
+        if (event.code === 1008) {
+          localStorage.removeItem('session_token');
+          localStorage.removeItem('user');
+          window.location.reload();
+          return;
+        }
+        if (!localStorage.getItem('session_token')) return;
         reconnectTimer = setTimeout(connectWS, 3000);
       };
 
       ws.onerror = (err) => {
-        console.error("WS Error:", err);
+        console.error('WS Error:', err);
         ws.close();
       };
     };
 
-    connectWS();
+    const handleAuthChange = () => {
+      clearTimeout(reconnectTimer);
+      if (localStorage.getItem('session_token')) {
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          connectWS();
+        }
+      } else if (ws) {
+        ws.close();
+        setIsConnected(false);
+      }
+    };
+
+    window.addEventListener('crizpy-auth-changed', handleAuthChange);
+    window.addEventListener('storage', handleAuthChange);
+
+    // La conexion inicial espera a crizpy-auth-changed tras validar /api/auth/session y asegurar cookie HttpOnly
 
     return () => {
       isMounted = false;
+      window.removeEventListener('crizpy-auth-changed', handleAuthChange);
+      window.removeEventListener('storage', handleAuthChange);
       clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
@@ -140,7 +170,7 @@ export function usePlayer() {
         options.headers['x-session-token'] = token;
       }
       if (body) options.body = JSON.stringify(body);
-      
+
       const res = await fetch(`${API_BASE}${endpoint}`, options);
       if (res.status === 401) {
         localStorage.removeItem('session_token');
@@ -166,15 +196,17 @@ export function usePlayer() {
   const fetchNowPlaying = () => apiCall('/now').then(res => {
     if (res && res.playing) {
       setNowPlaying(res);
-      setStatus(prev => ({ 
-        ...prev, 
-        paused: res.paused, 
-        volume: res.volume, 
-        repeat: res.repeat, 
-        shuffle: res.shuffle 
+      syncProgressDom(res.position_ms || 0, res.duration_ms || 0);
+      setStatus(prev => ({
+        ...prev,
+        paused: res.paused,
+        volume: res.volume,
+        repeat: res.repeat,
+        shuffle: res.shuffle
       }));
     } else {
       setNowPlaying(null);
+      syncProgressDom(0, 0);
     }
   });
   const fetchQueue = () => apiCall('/queue').then(res => res && setQueue(res.queue || []));
@@ -189,7 +221,16 @@ export function usePlayer() {
 
   const play = (query, index = null, play_next = false) => apiCall('/play', 'POST', { query, index, play_next });
   const clearQueue = () => apiCall('/queue/clear', 'POST');
-  const summon = () => apiCall('/summon', 'POST');
+  const summon = () => apiCall('/summon', 'POST').then((res) => {
+    if (res?.summoned) {
+      fetchListeners();
+      fetchStatus();
+      if (window.showToastCallback) window.showToastCallback('🔊 Bot conectado a tu canal de voz');
+    } else if (res?.already_connected) {
+      if (window.showToastCallback) window.showToastCallback('👍 El bot ya está conectado en tu canal');
+    }
+    return res;
+  });
   const pause = () => apiCall('/pause', 'POST').then((res) => {
     if (res?.summoned) {
       fetchListeners();
@@ -199,10 +240,25 @@ export function usePlayer() {
     return res;
   });
   const skip = () => apiCall('/skip', 'POST');
-  const prev = () => apiCall('/prev', 'POST');
-  const stop = () => apiCall('/stop', 'POST');
+  const prev = () => apiCall('/prev', 'POST').then((res) => {
+    if (res?.rewound) {
+      syncProgressDom(0, progressRef.current.duration);
+    }
+    return res;
+  });
+  const stop = () => apiCall('/stop', 'POST').then((res) => {
+    if (res?.stopped) {
+      syncProgressDom(0, 0);
+    }
+    return res;
+  });
   const setVolume = (vol, silent = false) => apiCall('/volume', 'POST', { volume: parseInt(vol), silent: Boolean(silent) });
-  const seek = (pos) => apiCall('/seek', 'POST', { position: parseInt(pos) });
+  const seek = (pos) => apiCall('/seek', 'POST', { position: parseInt(pos) }).then((res) => {
+    if (res && typeof res.position_ms === 'number') {
+      syncProgressDom(res.position_ms, progressRef.current.duration);
+    }
+    return res;
+  });
   const search = async (q) => {
     const key = (q || '').trim().toLowerCase();
     if (!key) return { results: [] };
@@ -225,6 +281,7 @@ export function usePlayer() {
   const disconnect = () => apiCall('/disconnect', 'POST');
   const toggleShuffle = () => apiCall('/shuffle', 'POST').then(() => fetchStatus());
   const toggleRepeat = () => apiCall('/repeat', 'POST').then(() => fetchStatus());
+  const getProgress = () => progressRef.current;
 
   return {
     isConnected,
@@ -235,6 +292,7 @@ export function usePlayer() {
     activityLog,
     fetchActivity,
     progress,
+    getProgress,
     listeners,
     channelName,
     play,

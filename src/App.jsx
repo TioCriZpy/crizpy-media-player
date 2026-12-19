@@ -37,6 +37,10 @@ function App() {
 
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
 
+  const [playMenuOpen, setPlayMenuOpen] = useState(false);
+
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+
 
 
   useEffect(() => {
@@ -67,6 +71,10 @@ function App() {
   const [historyFilter, setHistoryFilter] = useState('');
   const [playlistFilter, setPlaylistFilter] = useState('');
   const searchDebounceRef = useRef(null);
+  const searchReqIdRef = useRef(0);
+  const lastNonZeroVolumeRef = useRef(100);
+  const volDraggingRef = useRef(false);
+  const seekDraggingRef = useRef(false);
 
 
 
@@ -428,6 +436,12 @@ function App() {
 
 
   const isPlaying = player.nowPlaying && !player.status?.paused;
+
+  useEffect(() => {
+    if (typeof player.status?.volume === 'number' && player.status.volume > 0) {
+      lastNonZeroVolumeRef.current = player.status.volume;
+    }
+  }, [player.status?.volume]);
 
   
 
@@ -1068,82 +1082,61 @@ function App() {
 
 
   useEffect(() => {
-
     const handleKeyDown = (e) => {
-
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-
-      if (!auth.user) return; // Requiere sesión
-
-      
-
-      switch (e.code) {
-
-        case 'Space':
-
-          e.preventDefault();
-
-          player.pause();
-
-          break;
-
-        case 'ArrowLeft': {
-
-          e.preventDefault();
-
-          const p = player.progress?.position || 0;
-
-          player.seek(Math.max(0, p - 10000) / 1000);
-
-          break;
-
-        }
-
-        case 'ArrowRight': {
-
-          e.preventDefault();
-
-          const p = player.progress?.position || 0;
-
-          player.seek((p + 10000) / 1000);
-
-          break;
-
-        }
-
-        case 'ArrowUp':
-
-          e.preventDefault();
-
-          player.setVolume(displayToRealVolume(Math.min(100, realToDisplayVolume(player.status?.volume ?? 100) + 5)));
-
-          break;
-
-        case 'ArrowDown':
-
-          e.preventDefault();
-
-          player.setVolume(displayToRealVolume(Math.max(0, realToDisplayVolume(player.status?.volume ?? 100) - 5)));
-
-          break;
-
-        case 'KeyM':
-
-          e.preventDefault();
-
-          voice.toggleVoice();
-
-          break;
-
+      if (e.key === 'Escape') {
+        setXpModal(null);
+        setShowActivityModal(false);
+        setShowLogoutModal(false);
+        setPlayMenuOpen(false);
+        setToolsMenuOpen(false);
+        setThemeMenuOpen(false);
+        setHelpMenuOpen(false);
+        setAuthMenuOpen(false);
+        setContextMenu(null);
+        setShowSaveMenu(null);
+        return;
       }
 
+      if (xpModal || showActivityModal || showLogoutModal) return;
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (!auth.user) return; // Requiere sesión
+
+      switch (e.code) {
+        case 'Space':
+          e.preventDefault();
+          player.pause();
+          break;
+        case 'ArrowLeft': {
+          e.preventDefault();
+          const { position = 0 } = player.getProgress?.() || {};
+          player.seek(Math.max(0, position - 10000) / 1000);
+          break;
+        }
+        case 'ArrowRight': {
+          e.preventDefault();
+          const { position = 0, duration = 0 } = player.getProgress?.() || {};
+          const nextMs = duration > 0 ? Math.min(duration, position + 10000) : position + 10000;
+          player.seek(nextMs / 1000);
+          break;
+        }
+        case 'ArrowUp':
+          e.preventDefault();
+          player.setVolume(displayToRealVolume(Math.min(100, realToDisplayVolume(player.status?.volume ?? 100) + 5)));
+          break;
+        case 'ArrowDown':
+          e.preventDefault();
+          player.setVolume(displayToRealVolume(Math.max(0, realToDisplayVolume(player.status?.volume ?? 100) - 5)));
+          break;
+        case 'KeyM':
+          e.preventDefault();
+          voice.toggleVoice();
+          break;
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
-
     return () => window.removeEventListener('keydown', handleKeyDown);
-
-  }, [auth.user, player, voice.toggleVoice]);
+  }, [auth.user, player, voice.toggleVoice, xpModal, showActivityModal, showLogoutModal]);
 
 
 
@@ -1160,6 +1153,14 @@ function App() {
     const handleClickOutside = (e) => {
 
       setContextMenu(null);
+
+      if (!e.target.closest('.play-menu-container')) {
+        setPlayMenuOpen(false);
+      }
+
+      if (!e.target.closest('.tools-menu-container')) {
+        setToolsMenuOpen(false);
+      }
 
       if (!e.target.closest('.theme-menu-container')) {
 
@@ -1205,6 +1206,7 @@ function App() {
 
   const executeSearch = async (queryText) => {
     const q = (queryText || '').trim();
+    const reqId = ++searchReqIdRef.current;
     if (!q) {
       setSearchResults([]);
       setSearchPlaylistInfo(null);
@@ -1214,6 +1216,7 @@ function App() {
     if (!auth.user) return;
     setIsSearching(true);
     const res = await player.search(q);
+    if (reqId !== searchReqIdRef.current) return;
     if (res && res.results) {
       setSearchResults(res.results);
       if (res.is_playlist) {
@@ -1591,15 +1594,91 @@ function App() {
           title="Cambiar a Mini-Player"
         >Mini Player</span>
 
-        <span>Reproducir</span>
+        <div className="play-menu-container" style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+          <span
+            onClick={(e) => {
+              e.stopPropagation();
+              setPlayMenuOpen(!playMenuOpen);
+              setToolsMenuOpen(false);
+              setHelpMenuOpen(false);
+              setThemeMenuOpen(false);
+            }}
+            style={{ cursor: 'pointer' }}
+          >Reproducir</span>
+          {playMenuOpen && (
+            <div className="xp-menu-dropdown">
+              <div className="xp-menu-item" onClick={() => { setPlayMenuOpen(false); requireAuth(player.pause)(); }}>
+                {isPlaying ? '⏸️ Pausar' : '▶️ Reproducir'}
+              </div>
+              <div className="xp-menu-item" onClick={() => { setPlayMenuOpen(false); requireAuth(player.stop)(); }}>
+                ⏹️ Detener
+              </div>
+              <div className="xp-menu-item" onClick={() => { setPlayMenuOpen(false); requireAuth(player.skip)(); }}>
+                ⏭️ Siguiente canción
+              </div>
+              <div className="xp-menu-item" onClick={() => { setPlayMenuOpen(false); requireAuth(player.prev)(); }}>
+                ⏮️ Reiniciar canción
+              </div>
+              <div className="xp-menu-divider" />
+              <div className="xp-menu-item" onClick={() => { setPlayMenuOpen(false); requireAuth(player.toggleShuffle)(); }}>
+                🔀 Aleatorio: {player.status?.shuffle ? 'ON' : 'OFF'}
+              </div>
+              <div className="xp-menu-item" onClick={() => { setPlayMenuOpen(false); requireAuth(player.toggleRepeat)(); }}>
+                🔁 Repetir: {player.status?.repeat ? 'ON' : 'OFF'}
+              </div>
+              <div className="xp-menu-divider" />
+              <div className="xp-menu-item" onClick={() => { setPlayMenuOpen(false); requireAuth(player.summon)(); }}>
+                🔊 Unirse a mi canal
+              </div>
+              <div className="xp-menu-item" onClick={() => { setPlayMenuOpen(false); requireAuth(player.disconnect)(); }}>
+                🔌 Desconectar del canal
+              </div>
+            </div>
+          )}
+        </div>
 
-        <span>Herramientas</span>
+        <div className="tools-menu-container" style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+          <span
+            onClick={(e) => {
+              e.stopPropagation();
+              setToolsMenuOpen(!toolsMenuOpen);
+              setPlayMenuOpen(false);
+              setHelpMenuOpen(false);
+              setThemeMenuOpen(false);
+            }}
+            style={{ cursor: 'pointer' }}
+          >Herramientas</span>
+          {toolsMenuOpen && (
+            <div className="xp-menu-dropdown">
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); if (currentView !== 'player') setCurrentView('player'); handleVizMode(); }}>
+                🎨 Visualizador: {modes[vizMode]}
+              </div>
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); if (currentView !== 'player') setCurrentView('player'); setIsMiddleCollapsed((v) => !v); }}>
+                {isMiddleCollapsed ? '◧ Mostrar panel lateral' : '◨ Ocultar panel lateral'}
+              </div>
+              <div className="xp-menu-divider" />
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); requireAuth(voice.toggleVoice)(); }}>
+                🎙️ Comando de voz (M)
+              </div>
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); requireAuth(wake.toggleWakeWord)(); }}>
+                👂 {wake.wakeEnabled ? 'Apagar "Ok CriZpy"' : 'Activar "Ok CriZpy"'}
+              </div>
+              <div className="xp-menu-divider" />
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); handleSaveQueueAsPlaylist(); }}>
+                💾 Guardar cola como Playlist
+              </div>
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); handleImportYoutubePlaylist(); }}>
+                📥 Importar Playlist de YouTube
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="help-menu-container" style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
 
           <span 
 
-            onClick={(e) => { e.stopPropagation(); setHelpMenuOpen(!helpMenuOpen); setThemeMenuOpen(false); }}
+            onClick={(e) => { e.stopPropagation(); setHelpMenuOpen(!helpMenuOpen); setThemeMenuOpen(false); setPlayMenuOpen(false); setToolsMenuOpen(false); }}
 
             style={{ cursor: 'pointer' }}
 
@@ -1655,7 +1734,7 @@ function App() {
 
           <span 
 
-            onClick={(e) => { e.stopPropagation(); setThemeMenuOpen(!themeMenuOpen); setHelpMenuOpen(false); }}
+            onClick={(e) => { e.stopPropagation(); setThemeMenuOpen(!themeMenuOpen); setHelpMenuOpen(false); setPlayMenuOpen(false); setToolsMenuOpen(false); }}
 
             style={{ cursor: 'pointer' }}
 
@@ -1725,9 +1804,7 @@ function App() {
 
               className="auth-profile-btn" 
 
-              onClick={() => setAuthMenuOpen(!authMenuOpen)}
-
-              onBlur={() => setTimeout(() => setAuthMenuOpen(false), 200)}
+              onClick={(e) => { e.stopPropagation(); setAuthMenuOpen(!authMenuOpen); }}
 
             >
 
@@ -1799,7 +1876,7 @@ function App() {
 
         {/* Left Sidebar */}
 
-        <div id="wmp-sidebar" style={{ width: "200px", overflow: "hidden", whiteSpace: "nowrap", flexShrink: 0 }}>
+        <div id="wmp-sidebar" style={{ overflow: "hidden", whiteSpace: "nowrap", flexShrink: 0 }}>
 
           <button 
 
@@ -1817,7 +1894,7 @@ function App() {
 
           <button 
 
-            className={`sidebar-btn ${currentView === 'player' ? 'active' : ''}`}
+            className={`sidebar-btn ${currentView === 'player' && activeTab !== 'playlists' ? 'active' : ''}`}
 
             onClick={() => setCurrentView('player')}
 
@@ -1829,15 +1906,34 @@ function App() {
 
           </button>
 
-          <button className="sidebar-btn">
+          <button
+            className="sidebar-btn"
+            title="Importar Playlist o Mix de YouTube"
+            onClick={() => {
+              setCurrentView('player');
+              setActiveTab('playlists');
+              setIsMiddleCollapsed(false);
+              setMobileView('lists');
+              handleImportYoutubePlaylist();
+            }}
+          >
 
-            <span className="icon">💿</span>
+            <span className="icon">📥</span>
 
-            <span className="text">Copiar desde CD de audio</span>
+            <span className="text">Importar desde YouTube</span>
 
           </button>
 
-          <button className="sidebar-btn">
+          <button
+            className={`sidebar-btn ${currentView === 'player' && activeTab === 'playlists' ? 'active' : ''}`}
+            title="Abrir tus Playlists guardadas"
+            onClick={() => {
+              setCurrentView('player');
+              setActiveTab('playlists');
+              setIsMiddleCollapsed(false);
+              setMobileView('lists');
+            }}
+          >
 
             <span className="icon">📚</span>
 
@@ -1997,9 +2093,9 @@ function App() {
             ) : (
               searchResults.map((e, t) => (
                 <li
-                  key={t}
+                  key={`${e.uri || e.title}_${t}`}
                   draggable={true}
-                  onDragStart={(t) => t.dataTransfer.setData(`track`, JSON.stringify(e))}
+                  onDragStart={(ev) => ev.dataTransfer.setData(`track`, JSON.stringify(e))}
                   onClick={() => handlePlayTrack(e.uri, e.title)}
                   title={e.title}
                   style={{ padding: `6px 8px`, cursor: `pointer`, borderBottom: `1px solid #222`, display: `flex`, justifyContent: `space-between` }}
@@ -2066,9 +2162,9 @@ function App() {
               ) : (
                 filteredHistory.slice(historyPage * 15, (historyPage + 1) * 15).map((e, t) => (
                   <li
-                    key={t}
+                    key={`${e.uri || e.title}_${e.played_at || t}`}
                     draggable={true}
-                    onDragStart={(t) => t.dataTransfer.setData(`track`, JSON.stringify(e))}
+                    onDragStart={(ev) => ev.dataTransfer.setData(`track`, JSON.stringify(e))}
                     style={{ cursor: `pointer`, display: `flex`, justifyContent: `space-between`, padding: `6px 8px`, borderBottom: `1px solid #333` }}
                   >
                     <div className="queue-track-title" style={{ flex: 1, minWidth: 0 }}>
@@ -2209,19 +2305,23 @@ function App() {
                   ) : (
                     filteredPlaylistTracks.map(({ track: e, origIdx: t }) => (
                       <li
-                        key={t}
+                        key={`${e.uri || e.title}_${t}`}
                         draggable={!playlistFilter}
-                        onDragStart={(mobileView) => {
-                          mobileView.dataTransfer.setData(`track`, JSON.stringify(e));
+                        onDragStart={(ev) => {
+                          ev.dataTransfer.setData(`track`, JSON.stringify(e));
                           setPlaylistDragIndex(t);
                         }}
-                        onDragOver={(e) => {
-                          e.preventDefault();
+                        onDragOver={(ev) => {
+                          ev.preventDefault();
                           setPlaylistDragOverIndex(t);
                         }}
-                        onDrop={async (e) => {
-                          e.preventDefault();
-                          if (e.dataTransfer.getData(`track`) && playlistDragIndex !== null && playlistDragIndex !== t) {
+                        onDragEnd={() => {
+                          setPlaylistDragIndex(null);
+                          setPlaylistDragOverIndex(null);
+                        }}
+                        onDrop={async (ev) => {
+                          ev.preventDefault();
+                          if (ev.dataTransfer.getData(`track`) && playlistDragIndex !== null && playlistDragIndex !== t) {
                             await playlists.reorderPlaylist(playlists.currentPlaylist.name, playlistDragIndex, t);
                           }
                           setPlaylistDragIndex(null);
@@ -2335,7 +2435,7 @@ function App() {
         )}
       </div>
     </div>
-    <div id="queue-section" style={{ flexGrow: 1, overflowY: `scroll` }} onDragOver={(e) => e.preventDefault()} onDrop={async (e) => { e.preventDefault(); let t = e.dataTransfer.getData(`track`); if (t) { let e = JSON.parse(t); await handlePlayTrack(e.uri, e.title); } }}>
+    <div id="queue-section" style={{ flexGrow: 1, overflowY: `scroll` }} onDragOver={(e) => e.preventDefault()} onDrop={async (e) => { e.preventDefault(); const raw = e.dataTransfer.getData(`track`); if (raw) { try { const tr = JSON.parse(raw); await handlePlayTrack(tr.uri, tr.title); } catch {} } }}>
       <ul id="queue-list" style={{ minHeight: `100%`, paddingBottom: `40px` }}>
         {player.nowPlaying && (
           <li className="now-playing-indicator">
@@ -2348,7 +2448,36 @@ function App() {
           <li className="queue-empty">La cola está vacía</li>
         ) : (
           player.queue.map((e, t) => (
-            <li key={t} draggable={!!auth.user} onDragStart={auth.user ? (e) => { setDraggedItemIndex(t); e.dataTransfer.effectAllowed = `move`; } : undefined} onDragOver={auth.user ? (e) => { e.preventDefault(); setDragOverIndex(t); } : undefined} onDrop={auth.user ? (e) => { e.preventDefault(); e.stopPropagation(); let mobileView = e.dataTransfer.getData(`track`); if (mobileView) { let e = JSON.parse(mobileView); handlePlayTrack(e.uri, e.title, t); } else if (draggedItemIndex !== null && draggedItemIndex !== t) { player.reorder(draggedItemIndex, t); } setDraggedItemIndex(null); setDragOverIndex(null); } : undefined} style={{ cursor: auth.user ? `grab` : `default`, display: `flex`, justifyContent: `space-between`, padding: `6px 8px`, borderBottom: `1px solid #333`, borderTop: dragOverIndex === t ? `2px solid #4ade80` : `2px solid transparent` }}>
+            <li
+              key={`${e.uri || e.title}_${t}`}
+              draggable={!!auth.user}
+              onContextMenu={auth.user ? (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const x = Math.min(ev.clientX, window.innerWidth - 170);
+                const y = Math.min(ev.clientY, window.innerHeight - 90);
+                setContextMenu({ x, y, index: t });
+              } : undefined}
+              onDragStart={auth.user ? (ev) => { setDraggedItemIndex(t); ev.dataTransfer.effectAllowed = `move`; } : undefined}
+              onDragOver={auth.user ? (ev) => { ev.preventDefault(); setDragOverIndex(t); } : undefined}
+              onDragEnd={() => { setDraggedItemIndex(null); setDragOverIndex(null); }}
+              onDrop={auth.user ? (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const rawTrack = ev.dataTransfer.getData(`track`);
+                if (rawTrack) {
+                  try {
+                    const tr = JSON.parse(rawTrack);
+                    handlePlayTrack(tr.uri, tr.title, t);
+                  } catch {}
+                } else if (draggedItemIndex !== null && draggedItemIndex !== t) {
+                  player.reorder(draggedItemIndex, t);
+                }
+                setDraggedItemIndex(null);
+                setDragOverIndex(null);
+              } : undefined}
+              style={{ cursor: auth.user ? `grab` : `default`, display: `flex`, justifyContent: `space-between`, padding: `6px 8px`, borderBottom: `1px solid #333`, borderTop: dragOverIndex === t ? `2px solid #4ade80` : `2px solid transparent` }}
+            >
               <div className="queue-track-title" title={e.title}>
                 <span style={{ opacity: 0.6 }}>≡ {t + 1}.</span> {e.title}
               </div>
@@ -2413,6 +2542,23 @@ function App() {
                         <div className="xp-user-name">Usuario</div>
                         <div className="xp-user-status">Haga clic para iniciar sesión</div>
                       </div>
+                    </div>
+                  )}
+                  {auth.authError && (
+                    <div style={{
+                      marginTop: "12px",
+                      maxWidth: "280px",
+                      padding: "8px 10px",
+                      background: "rgba(185, 28, 28, 0.9)",
+                      border: "1px solid #fecaca",
+                      borderRadius: "4px",
+                      color: "#fff",
+                      fontSize: "12px",
+                      fontFamily: "Tahoma, sans-serif",
+                      lineHeight: "1.35",
+                      boxShadow: "0 2px 6px rgba(0,0,0,0.4)"
+                    }}>
+                      {auth.authError}
                     </div>
                   )}
                 </div>
@@ -2954,15 +3100,17 @@ function App() {
   <div id="wmp-bottom-area" style={{ flexShrink: 0 }}>
     <div id="bottom-info-bar">
       <span id="time-current">0:00</span>
-      <marquee scrollAmount="3" id="bottom-marquee">
-        {voice.voiceState === 'listening'
-          ? '🎙️ Escuchando comando de voz... (habla ahora)'
-          : voice.voiceState === 'processing'
-            ? '⏳ Procesando comando de voz...'
-            : wake.wakeEnabled
-              ? `👂 Manos libres activo — Di "${wake.wakeLabel}"`
-              : 'Hecho por: TioCriZpy'}
-      </marquee>
+      <div id="bottom-marquee">
+        <span className="marquee-track">
+          {voice.voiceState === 'listening'
+            ? '🎙️ Escuchando comando de voz... (habla ahora)'
+            : voice.voiceState === 'processing'
+              ? '⏳ Procesando comando de voz...'
+              : wake.wakeEnabled
+                ? `👂 Manos libres activo — Di "${wake.wakeLabel}"`
+                : 'Hecho por: TioCriZpy'}
+        </span>
+      </div>
       <span id="time-total">0:00</span>
     </div>
     <div id="controls-row">
@@ -2995,7 +3143,7 @@ function App() {
             <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
           </svg>
         </button>
-        <button id="btn-mute" className="control-btn sm-btn" title="Mute" onClick={requireAuth(() => { player.setVolume(player.status?.volume > 0 ? 0 : displayToRealVolume(100)); setLocalVolume(null); })}>
+        <button id="btn-mute" className="control-btn sm-btn" title={player.status?.volume === 0 ? "Quitar silencio" : "Silenciar"} onClick={requireAuth(() => { const cur = player.status?.volume ?? 100; player.setVolume(cur > 0 ? 0 : (lastNonZeroVolumeRef.current || 100)); setLocalVolume(null); })}>
           {player.status?.volume === 0 ? (
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="red" strokeWidth="2">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -3011,7 +3159,51 @@ function App() {
           )}
         </button>
         <div id="volume-section">
-          <input type="range" id="volume-slider" min="0" max="100" value={localVolume ?? realToDisplayVolume(player.status?.volume ?? 100)} onChange={requireAuth((e) => setLocalVolume(e.target.value))} onMouseUp={requireAuth((e) => { player.setVolume(displayToRealVolume(e.target.value)); setLocalVolume(null); })} onTouchEnd={requireAuth((e) => { player.setVolume(displayToRealVolume(e.target.value)); setLocalVolume(null); })} style={{ "--val": `${localVolume ?? realToDisplayVolume(player.status?.volume ?? 100)}%` }} />
+          <input
+            type="range"
+            id="volume-slider"
+            min="0"
+            max="100"
+            value={localVolume ?? realToDisplayVolume(player.status?.volume ?? 100)}
+            onMouseDown={() => {
+              if (!auth.user) return;
+              volDraggingRef.current = true;
+              const finish = () => {
+                if (!volDraggingRef.current) return;
+                volDraggingRef.current = false;
+                const el = document.getElementById('volume-slider');
+                if (el) player.setVolume(displayToRealVolume(el.value));
+                setLocalVolume(null);
+              };
+              window.addEventListener('mouseup', finish, { once: true });
+            }}
+            onTouchStart={() => {
+              if (!auth.user) return;
+              volDraggingRef.current = true;
+              const finish = () => {
+                if (!volDraggingRef.current) return;
+                volDraggingRef.current = false;
+                const el = document.getElementById('volume-slider');
+                if (el) player.setVolume(displayToRealVolume(el.value));
+                setLocalVolume(null);
+              };
+              window.addEventListener('touchend', finish, { once: true });
+            }}
+            onChange={requireAuth((e) => setLocalVolume(e.target.value))}
+            onMouseUp={requireAuth((e) => {
+              if (!volDraggingRef.current) return;
+              volDraggingRef.current = false;
+              player.setVolume(displayToRealVolume(e.target.value));
+              setLocalVolume(null);
+            })}
+            onTouchEnd={requireAuth((e) => {
+              if (!volDraggingRef.current) return;
+              volDraggingRef.current = false;
+              player.setVolume(displayToRealVolume(e.target.value));
+              setLocalVolume(null);
+            })}
+            style={{ "--val": `${localVolume ?? realToDisplayVolume(player.status?.volume ?? 100)}%` }}
+          />
         </div>
       </div>
       <button className={`toggle-btn ${player.status?.shuffle ? `active` : ``}`} title={player.status?.shuffle ? `Aleatorio: ON` : `Aleatorio: OFF`} onClick={requireAuth(player.toggleShuffle)}>🔀</button>
@@ -3045,17 +3237,70 @@ function App() {
         {wake.wakeLoading ? '⏳' : '👂'}
       </button>
       <div id="progress-section">
-        <input type="range" id="seek-slider" min="0" max="100" defaultValue="0" onMouseDown={(e) => { e.target.dataset.isSeeking = `true`; }} onTouchStart={(e) => { e.target.dataset.isSeeking = `true`; }} onChange={(e) => { e.target.style.setProperty(`--val`, `${e.target.value}%`); }} onMouseUp={requireAuth((e) => { e.target.dataset.isSeeking = ``; let t = e.target.dataset.duration || 0; t > 0 && player.seek((e.target.value / 100) * (t / 1e3)); })} onTouchEnd={requireAuth((e) => { e.target.dataset.isSeeking = ``; let t = e.target.dataset.duration || 0; t > 0 && player.seek((e.target.value / 100) * (t / 1e3)); })} />
+        <input
+          type="range"
+          id="seek-slider"
+          min="0"
+          max="100"
+          defaultValue="0"
+          onMouseDown={(e) => {
+            e.target.dataset.isSeeking = 'true';
+            seekDraggingRef.current = true;
+            const finish = () => {
+              if (!seekDraggingRef.current) return;
+              seekDraggingRef.current = false;
+              const el = document.getElementById('seek-slider');
+              if (!el) return;
+              el.dataset.isSeeking = '';
+              if (auth.user) {
+                const dur = Number(el.dataset.duration || 0);
+                if (dur > 0) player.seek((Number(el.value) / 100) * (dur / 1000));
+              }
+            };
+            window.addEventListener('mouseup', finish, { once: true });
+          }}
+          onTouchStart={(e) => {
+            e.target.dataset.isSeeking = 'true';
+            seekDraggingRef.current = true;
+            const finish = () => {
+              if (!seekDraggingRef.current) return;
+              seekDraggingRef.current = false;
+              const el = document.getElementById('seek-slider');
+              if (!el) return;
+              el.dataset.isSeeking = '';
+              if (auth.user) {
+                const dur = Number(el.dataset.duration || 0);
+                if (dur > 0) player.seek((Number(el.value) / 100) * (dur / 1000));
+              }
+            };
+            window.addEventListener('touchend', finish, { once: true });
+          }}
+          onChange={(e) => { e.target.style.setProperty('--val', `${e.target.value}%`); }}
+          onMouseUp={requireAuth((e) => {
+            if (!seekDraggingRef.current) return;
+            seekDraggingRef.current = false;
+            e.target.dataset.isSeeking = '';
+            const dur = Number(e.target.dataset.duration || 0);
+            if (dur > 0) player.seek((Number(e.target.value) / 100) * (dur / 1000));
+          })}
+          onTouchEnd={requireAuth((e) => {
+            if (!seekDraggingRef.current) return;
+            seekDraggingRef.current = false;
+            e.target.dataset.isSeeking = '';
+            const dur = Number(e.target.dataset.duration || 0);
+            if (dur > 0) player.seek((Number(e.target.value) / 100) * (dur / 1000));
+          })}
+        />
       </div>
     </div>
   </div>
   
   {contextMenu && (
-    <div style={{ position: `absolute`, top: contextMenu.y, left: contextMenu.x, zIndex: 1e3, background: `var(--wmp-bg-dark)`, border: `1px solid var(--wmp-silver)`, borderRadius: `4px`, boxShadow: `2px 2px 10px rgba(0,0,0,0.8)`, color: `white`, minWidth: `150px`, fontSize: `13px` }}>
-      <div style={{ padding: `8px 12px`, cursor: `pointer`, borderBottom: `1px solid #333` }} onClick={() => { player.reorder(contextMenu.index, 0); setContextMenu(null); }} onMouseEnter={(e) => (e.target.style.background = `#333`)} onMouseLeave={(e) => (e.target.style.background = `transparent`)}>
+    <div style={{ position: `fixed`, top: contextMenu.y, left: contextMenu.x, zIndex: 1e3, background: `var(--wmp-bg-dark)`, border: `1px solid var(--wmp-silver)`, borderRadius: `4px`, boxShadow: `2px 2px 10px rgba(0,0,0,0.8)`, color: `white`, minWidth: `150px`, fontSize: `13px` }}>
+      <div style={{ padding: `8px 12px`, cursor: `pointer`, borderBottom: `1px solid #333` }} onClick={requireAuth(() => { player.reorder(contextMenu.index, 0); setContextMenu(null); })} onMouseEnter={(e) => (e.currentTarget.style.background = `#333`)} onMouseLeave={(e) => (e.currentTarget.style.background = `transparent`)}>
         ⬆️ Mover al tope
       </div>
-      <div style={{ padding: `8px 12px`, cursor: `pointer` }} onClick={async () => { await player.reorder(contextMenu.index, 0); await player.skip(); setContextMenu(null); }} onMouseEnter={(e) => (e.target.style.background = `#333`)} onMouseLeave={(e) => (e.target.style.background = `transparent`)}>
+      <div style={{ padding: `8px 12px`, cursor: `pointer` }} onClick={requireAuth(async () => { await player.reorder(contextMenu.index, 0); await player.skip(); setContextMenu(null); })} onMouseEnter={(e) => (e.currentTarget.style.background = `#333`)} onMouseLeave={(e) => (e.currentTarget.style.background = `transparent`)}>
         ▶️ Reproducir ahora
       </div>
     </div>

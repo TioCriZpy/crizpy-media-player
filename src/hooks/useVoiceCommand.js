@@ -120,17 +120,17 @@ export function useVoiceCommand({ currentVolume, setVolume, onToast }) {
   }, [cleanupCapture, restoreVolume, updateState]);
 
   const startListening = useCallback(async () => {
-    if (stateRef.current === 'processing') return;
+    if (stateRef.current === 'processing') return false;
     if (stateRef.current === 'listening') {
       const tooShort = Date.now() - startedAtRef.current < 450;
       stopListening(tooShort);
       if (tooShort) onToast?.('🎙️ Cancelado');
-      return;
+      return false;
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
       onToast?.('Tu navegador no permite micrófono aquí (requiere HTTPS)');
-      return;
+      return false;
     }
 
     cancelledRef.current = false;
@@ -145,7 +145,7 @@ export function useVoiceCommand({ currentVolume, setVolume, onToast }) {
       });
     } catch {
       onToast?.('Permite el micrófono en Brave para usar comandos de voz');
-      return;
+      return false;
     }
 
     streamRef.current = stream;
@@ -225,7 +225,8 @@ export function useVoiceCommand({ currentVolume, setVolume, onToast }) {
 
       const now = Date.now();
       const elapsed = now - startedAtRef.current;
-      if (rms > 0.011) {
+      // Ignore first 200ms so the start ding on speakers does not trigger heardSpeech
+      if (elapsed >= 200 && rms > 0.011) {
         heardSpeech = true;
         lastSpeechAt = now;
       }
@@ -239,12 +240,15 @@ export function useVoiceCommand({ currentVolume, setVolume, onToast }) {
         stopListening(false);
       }
     }, 60);
+
+    return true;
   }, [cleanupCapture, currentVolume, onToast, restoreVolume, sendAudio, setVolume, stopListening, updateState]);
 
   const startVoice = useCallback(() => {
     if (stateRef.current === 'idle') {
       return startListening();
     }
+    return Promise.resolve(false);
   }, [startListening]);
 
   return {

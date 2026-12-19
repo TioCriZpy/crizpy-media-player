@@ -2,6 +2,9 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 
 const BASE_MODELS_URL = '/openwakeword/models';
 const ORT_WASM_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/';
+const WATCHDOG_INTERVAL_MS = 4000;
+const SOFT_RECYCLE_MS = 20 * 60 * 1000;
+const RETRY_DELAYS_MS = [400, 1200, 2500];
 
 async function hasCustomOkCrizpyModel() {
   try {
@@ -21,10 +24,32 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
   const engineRef = useRef(null);
   const runningRef = useRef(false);
   const enabledRef = useRef(false);
+  const loadingRef = useRef(false);
+  const detectingRef = useRef(false);
+  const voiceStateRef = useRef(voiceState);
+  const resumeTimerRef = useRef(null);
+  const opQueueRef = useRef(Promise.resolve());
   const onWakeRef = useRef(onWakeDetected);
-  onWakeRef.current = onWakeDetected;
+  const onToastRef = useRef(onToast);
 
-  const stopEngine = useCallback(async () => {
+  voiceStateRef.current = voiceState;
+  onWakeRef.current = onWakeDetected;
+  onToastRef.current = onToast;
+
+  const runSerialized = useCallback((task) => {
+    const next = opQueueRef.current.then(task, task);
+    opQueueRef.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  const clearResumeTimer = useCallback(() => {
+    if (resumeTimerRef.current) {
+      clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+  }, []);
+
+  const stopEngineRaw = useCallback(async () => {
     runningRef.current = false;
     if (engineRef.current) {
       try {
@@ -35,11 +60,18 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
     }
   }, []);
 
+  const stopEngine = useCallback(() => {
+    clearResumeTimer();
+    return runSerialized(stopEngineRaw);
+  }, [clearResumeTimer, runSerialized, stopEngineRaw]);
+
+  const scheduleResumeRef = useRef(null);
+
   const ensureEngineLoaded = useCallback(async () => {
     if (engineRef.current) return engineRef.current;
-    const [ort, { default: WakeWordEngine }, hasCustom] = await Promise.all([
+    const [ort, { ResilientWakeWordEngine }, hasCustom] = await Promise.all([
       import('onnxruntime-web'),
-      import('openwakeword-wasm-browser'),
+      import('../utils/ResilientWakeWordEngine'),
       hasCustomOkCrizpyModel(),
     ]);
     ort.env.wasm.numThreads = 1;
@@ -50,7 +82,7 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
 
     setWakeKeyword(keyword);
 
-    const engine = new WakeWordEngine({
+    const engine = new ResilientWakeWordEngine({
       baseAssetUrl: BASE_MODELS_URL,
       ortWasmPath: ORT_WASM_CDN,
       keywords: [keyword],
@@ -62,9 +94,23 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
     });
 
     engine.on('detect', async () => {
-      if (!enabledRef.current) return;
-      await stopEngine();
-      onWakeRef.current?.();
+      if (!enabledRef.current || detectingRef.current) return;
+      detectingRef.current = true;
+      try {
+        await stopEngine();
+        const started = await onWakeRef.current?.();
+        if (started === false && enabledRef.current && voiceStateRef.current === 'idle') {
+          scheduleResumeRef.current?.(450, 0);
+        }
+      } finally {
+        detectingRef.current = false;
+      }
+    });
+
+    engine.on('unhealthy', () => {
+      if (!enabledRef.current || voiceStateRef.current !== 'idle' || detectingRef.current) return;
+      runningRef.current = false;
+      scheduleResumeRef.current?.(250, 0);
     });
 
     engine.on('error', (err) => {
@@ -76,29 +122,76 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
     return engine;
   }, [stopEngine]);
 
-  const startEngine = useCallback(async () => {
+  const startEngineRaw = useCallback(async () => {
     const engine = await ensureEngineLoaded();
-    if (runningRef.current) return;
+    if (runningRef.current && engine.isHealthy()) return;
+    if (runningRef.current) {
+      await stopEngineRaw();
+    }
     await engine.start();
     runningRef.current = true;
-  }, [ensureEngineLoaded]);
+  }, [ensureEngineLoaded, stopEngineRaw]);
+
+  const startEngine = useCallback(() => {
+    return runSerialized(startEngineRaw);
+  }, [runSerialized, startEngineRaw]);
+
+  const restartEngine = useCallback((reason = 'recovery') => {
+    return runSerialized(async () => {
+      if (!enabledRef.current || voiceStateRef.current !== 'idle' || detectingRef.current) return;
+      console.debug('[useWakeWord] restarting wake engine:', reason);
+      await stopEngineRaw();
+      await startEngineRaw();
+    });
+  }, [runSerialized, startEngineRaw, stopEngineRaw]);
+
+  const scheduleResume = useCallback((delayMs = 350, attempt = 0) => {
+    clearResumeTimer();
+    if (!enabledRef.current || voiceStateRef.current !== 'idle') return;
+    resumeTimerRef.current = setTimeout(async () => {
+      resumeTimerRef.current = null;
+      if (!enabledRef.current || voiceStateRef.current !== 'idle' || loadingRef.current || detectingRef.current) {
+        return;
+      }
+      if (runningRef.current && engineRef.current?.isHealthy()) {
+        return;
+      }
+      try {
+        await restartEngine(attempt > 0 ? `retry_${attempt}` : 'resume');
+      } catch (err) {
+        console.warn('[useWakeWord] resume attempt failed:', attempt, err);
+        if (!enabledRef.current || voiceStateRef.current !== 'idle') return;
+        if (attempt < RETRY_DELAYS_MS.length) {
+          scheduleResume(RETRY_DELAYS_MS[attempt], attempt + 1);
+        } else {
+          enabledRef.current = false;
+          setWakeEnabled(false);
+          await stopEngineRaw();
+          onToastRef.current?.('👂 Escucha continua se detuvo: no se pudo reactivar el micrófono');
+        }
+      }
+    }, delayMs);
+  }, [clearResumeTimer, restartEngine, stopEngineRaw]);
+
+  scheduleResumeRef.current = scheduleResume;
 
   const toggleWakeWord = useCallback(async () => {
-    if (wakeLoading) return;
+    if (loadingRef.current) return;
 
     if (enabledRef.current) {
       enabledRef.current = false;
       setWakeEnabled(false);
       await stopEngine();
-      onToast?.('👂 Escucha continua desactivada');
+      onToastRef.current?.('👂 Escucha continua desactivada');
       return;
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      onToast?.('Tu navegador no permite micrófono aquí (requiere HTTPS)');
+      onToastRef.current?.('Tu navegador no permite micrófono aquí (requiere HTTPS)');
       return;
     }
 
+    loadingRef.current = true;
     setWakeLoading(true);
     try {
       await startEngine();
@@ -107,28 +200,27 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
       const label = engineRef.current?.config?.keywords?.[0] === 'ok_crizpy'
         ? 'Ok CriZpy'
         : 'Hey Jarvis (temporal hasta entrenar ok_crizpy.onnx)';
-      onToast?.(`👂 Manos libres activo: di "${label}"`);
+      onToastRef.current?.(`👂 Manos libres activo: di "${label}"`);
     } catch (err) {
       console.error('[useWakeWord] start failed:', err);
       enabledRef.current = false;
       setWakeEnabled(false);
       await stopEngine();
-      onToast?.('No se pudo activar el micrófono para manos libres');
+      onToastRef.current?.('No se pudo activar el micrófono para manos libres');
     } finally {
+      loadingRef.current = false;
       setWakeLoading(false);
     }
-  }, [onToast, startEngine, stopEngine, wakeLoading]);
+  }, [startEngine, stopEngine]);
 
   // Resume wake word listening after voice command finishes
   useEffect(() => {
-    if (!wakeEnabled || voiceState !== 'idle' || runningRef.current || wakeLoading) return;
-    const timer = setTimeout(() => {
-      if (enabledRef.current && voiceState === 'idle' && !runningRef.current) {
-        startEngine().catch(() => {});
-      }
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [startEngine, voiceState, wakeEnabled, wakeLoading]);
+    if (!wakeEnabled || voiceState !== 'idle' || wakeLoading) return;
+    if (!runningRef.current) {
+      scheduleResume(350, 0);
+    }
+    return () => clearResumeTimer();
+  }, [clearResumeTimer, scheduleResume, voiceState, wakeEnabled, wakeLoading]);
 
   // Stop wake word if user starts manual push-to-talk
   useEffect(() => {
@@ -137,12 +229,68 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
     }
   }, [stopEngine, voiceState]);
 
+  // Watchdog + browser visibility/device recovery while hands-free is active
+  useEffect(() => {
+    if (!wakeEnabled) return;
+
+    const checkAndRecover = async (reason) => {
+      if (!enabledRef.current || voiceStateRef.current !== 'idle' || loadingRef.current || detectingRef.current) {
+        return;
+      }
+      const engine = engineRef.current;
+      if (!runningRef.current || !engine) {
+        scheduleResume(150, 0);
+        return;
+      }
+      const ok = await engine.ensureRunning();
+      if (!ok) {
+        runningRef.current = false;
+        scheduleResume(150, 0);
+        return;
+      }
+      if (Date.now() - engine.startedAt >= SOFT_RECYCLE_MS && !engine._isSpeechActive) {
+        restartEngine(`${reason}_recycle`).catch(() => {
+          runningRef.current = false;
+          scheduleResume(400, 0);
+        });
+      }
+    };
+
+    const interval = setInterval(() => {
+      checkAndRecover('watchdog');
+    }, WATCHDOG_INTERVAL_MS);
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        setTimeout(() => checkAndRecover('visibility'), 250);
+      }
+    };
+    const onFocus = () => {
+      setTimeout(() => checkAndRecover('focus'), 250);
+    };
+    const onDeviceChange = () => {
+      setTimeout(() => checkAndRecover('devicechange'), 400);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
+    };
+  }, [restartEngine, scheduleResume, wakeEnabled]);
+
   useEffect(() => {
     return () => {
       enabledRef.current = false;
+      clearResumeTimer();
       stopEngine();
     };
-  }, [stopEngine]);
+  }, [clearResumeTimer, stopEngine]);
 
   const wakeLabel = wakeKeyword === 'ok_crizpy' ? 'Ok CriZpy' : 'Hey Jarvis (temporal)';
 
