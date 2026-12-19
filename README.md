@@ -39,8 +39,11 @@
   - Cola interactiva con drag/reordenamiento, **Sonar siguiente** (`play_next`), **Limpiar cola** y **Guardar cola como Playlist**.
   - Importación directa de **Playlists y Mixes de YouTube**, renombrado, carga normal o mezclada (`shuffle`).
   - Historial de 7 días y ventana **Archivo** con registro de movimientos de las últimas **48 horas** filtrable por origen (`Web`, `Discord`, `Automático`).
-- **Sincronización WebSocket en Tiempo Real:**
-  - Login vía **Discord OAuth2** con detección automática del servidor y canal de voz donde está conectado el usuario.
+- **Comandos de Voz y Wake Word (`"Ok CriZpy"`):**
+  - Activación manos libres en el navegador mediante modelo personalizado ONNX (`ok_crizpy.onnx` sobre `onnxruntime-web` + `ResilientWakeWordEngine`), sin carga para el servidor.
+  - Botón **`🎙️`** (atajo **`M`**) con detección de actividad de voz (VAD), ducking automático de volumen y transcripción/intención en tiempo real.
+- **Sincronización WebSocket y Seguridad Discord:**
+  - Login vía **Discord OAuth2** con validación automática de servidor compartido con Radio CriZpy, whitelist y sesión persistente en cookie `HttpOnly`.
   - Toasts en vivo cuando alguien usa los botones del bot directamente desde Discord.
 
 ---
@@ -48,6 +51,7 @@
 ## 🛠️ Stack Tecnológico
 
 - **Frontend:** React 19, Vite 8, CSS3 (variables de tema XP Luna / Dark)
+- **Voz en Navegador:** WebAudio API, MediaRecorder, `onnxruntime-web` (`ok_crizpy.onnx`)
 - **Tiempo Real:** WebSockets nativos + Fetch API
 - **Backend compatible:** [`radio-crizpy-bot`](https://github.com/TioCriZpy/radio-crizpy-bot) (Red-DiscordBot + FastAPI + Lavalink)
 
