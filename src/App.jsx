@@ -10,11 +10,35 @@ import { useVoiceCommand } from './hooks/useVoiceCommand';
 
 import { useWakeWord } from './hooks/useWakeWord';
 
+import { useIsMobile } from './hooks/useIsMobile';
+
+import { useScreenWakeLock } from './hooks/useScreenWakeLock';
+
+import { MobileHeader } from './components/mobile/MobileHeader';
+
+import { MobileNowPlaying } from './components/mobile/MobileNowPlaying';
+
+import { MobileTabs } from './components/mobile/MobileTabs';
+
+import { MobileControls } from './components/mobile/MobileControls';
+
+import { MobileSettingsSheet } from './components/mobile/MobileSettingsSheet';
+
+import { MobileQueueActionSheet, MobileSavePlaylistSheet } from './components/mobile/MobileTrackActions';
+
 import './App.css';
 
 
 
 function App() {
+
+  const isMobile = useIsMobile();
+
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
+
+  const [mobileQueueAction, setMobileQueueAction] = useState(null); // { track, index }
+
+  const [mobileSaveTrack, setMobileSaveTrack] = useState(null); // track object
 
   const [currentView, setCurrentView] = useState('home'); // 'player' or 'home'
   const [mobileView, setMobileView] = useState('lists'); // 'lists' or 'queue'
@@ -1077,6 +1101,36 @@ function App() {
     onToast: showToast,
   });
 
+  const screenWake = useScreenWakeLock({ onToast: showToast });
+
+  useEffect(() => {
+    setMobileSettingsOpen(false);
+    setMobileQueueAction(null);
+    setMobileSaveTrack(null);
+  }, [isMobile]);
+
+  const effectiveMiniMode = !isMobile && isMiniMode;
+  const effectiveMiddleCollapsed = !isMobile && isMiddleCollapsed;
+  const activeMobileSection = mobileView === 'queue' ? 'queue' : activeTab;
+  const currentDisplayVolume = localVolume ?? realToDisplayVolume(player.status?.volume ?? 100);
+  const mobileVolumeChange = (val) => {
+    if (!auth.user) {
+      showToast('Inicia sesión con Discord para controlar el reproductor');
+      return;
+    }
+    setLocalVolume(val);
+  };
+  const mobileVolumeCommit = (val) => {
+    if (!auth.user) return;
+    player.setVolume(displayToRealVolume(val));
+    setLocalVolume(null);
+  };
+  const mobileToggleMute = () => {
+    const cur = player.status?.volume ?? 100;
+    player.setVolume(cur > 0 ? 0 : (lastNonZeroVolumeRef.current || 100));
+    setLocalVolume(null);
+  };
+
   // Mantener audio fantasma /silence.wav activo cuando suena musica O cuando "Ok CriZpy" esta encendido
   // para evitar que Brave/Chromium suspenda la pestana cuando esta minimizada o detras de un juego.
   useEffect(() => {
@@ -1609,7 +1663,7 @@ function App() {
 
 
   return (
-      <div id="app" className={`wmp-layout ${isMiniMode && currentView === 'player' ? 'mini-mode' : ''}`}>
+      <div id="app" className={`wmp-layout ${effectiveMiniMode && currentView === 'player' ? 'mini-mode' : ''} ${isMobile ? 'm-mode' : ''}`}>
 
       {/* Audio fantasma de silencio de 1 seg para engañar al navegador */}
 
@@ -1625,7 +1679,37 @@ function App() {
 
       />
 
-
+      {isMobile ? (
+        currentView === 'player' && (
+          <MobileHeader
+            connected={player.isConnected}
+            botInVoice={Boolean(player.status?.connected || (player.listeners && player.listeners.length > 0))}
+            autoRadio={Boolean(player.status?.auto_radio)}
+            user={auth.user}
+            theme={theme}
+            closeSignal={isMobile}
+            onSetTheme={setTheme}
+            onOpenActivity={() => {
+              player.fetchActivity?.();
+              setShowActivityModal(true);
+            }}
+            onSummon={requireAuth(player.summon)}
+            onDisconnect={requireAuth(async () => {
+              const res = await player.disconnect();
+              if (res?.disconnected) {
+                showToast('Bot desconectado del canal de voz');
+              } else if (res?.not_in_voice) {
+                showToast('El bot no está en ninguna llamada');
+              }
+            })}
+            onImportYoutube={requireAuth(handleImportYoutubePlaylist)}
+            onSaveQueue={requireAuth(handleSaveQueueAsPlaylist)}
+            onRequestLogout={() => setShowLogoutModal(true)}
+            onGoLogin={() => setCurrentView('home')}
+          />
+        )
+      ) : (
+        <>
 
       {/* Barra de título de Windows XP */}
 
@@ -1997,12 +2081,51 @@ function App() {
         </div>
 
       )}
+        </>
+      )}
 
-
+      {isMobile && currentView === 'player' && (
+        <>
+          <MobileNowPlaying
+            nowPlaying={player.nowPlaying}
+            isPlaying={Boolean(isPlaying)}
+            status={player.status}
+            listeners={player.listeners}
+            channelName={player.channelName}
+            user={auth.user}
+            closeSignal={isMobile}
+            displayVolume={currentDisplayVolume}
+            onVolumeChange={mobileVolumeChange}
+            onVolumeCommit={mobileVolumeCommit}
+            onPreset={requireAuth(applyVolumePreset)}
+            onPlayPause={requireAuth(player.pause)}
+            onPrev={requireAuth(player.prev)}
+            onSkip={requireAuth(player.skip)}
+            onStop={requireAuth(player.stop)}
+            onShuffle={requireAuth(player.toggleShuffle)}
+            onRepeat={requireAuth(player.toggleRepeat)}
+            onAutoRadio={requireAuth(handleToggleAutoRadio)}
+            onFavorite={requireAuth(handleSaveCurrentFavorite)}
+          />
+          <MobileTabs
+            activeSection={activeMobileSection}
+            queueCount={player.queue?.length || 0}
+            onSelect={(id) => {
+              if (id === 'queue') {
+                setMobileView('queue');
+              } else {
+                setActiveTab(id);
+                setMobileView('lists');
+              }
+            }}
+          />
+        </>
+      )}
 
       <div id="wmp-main-area">
 
         {/* Left Sidebar */}
+        {!isMobile && (
 
         <div id="wmp-sidebar" style={{ overflow: "hidden", whiteSpace: "nowrap", flexShrink: 0 }}>
 
@@ -2082,6 +2205,7 @@ function App() {
           </div>
 
         </div>
+        )}
 
 
 
@@ -2093,6 +2217,7 @@ function App() {
 
             {currentView === 'player' ? (
           <>
+            {!isMobile && (
             <div id="wmp-center">
 
               <div id="track-info">
@@ -2139,6 +2264,7 @@ function App() {
               </div>
 
             </div>
+            )}
 
 
 
@@ -2146,18 +2272,19 @@ function App() {
       
   <div
     id="wmp-middle-panel"
-    className={`${mobileView === `lists` ? `` : `mobile-hidden `}${isMiddleCollapsed ? `` : `open`}`}
+    className={`${mobileView === `lists` ? `` : `mobile-hidden `}${effectiveMiddleCollapsed ? `` : `open`}`}
     style={{
-      width: `${middlePanelWidth}px`,
-      minWidth: `200px`,
+      width: isMobile ? '100%' : `${middlePanelWidth}px`,
+      minWidth: isMobile ? 0 : `200px`,
       flexShrink: 0,
       overflow: `hidden`,
-      display: (isMiddleCollapsed || currentView !== 'player') ? `none` : `flex`,
+      display: (effectiveMiddleCollapsed || currentView !== 'player' || (isMobile && mobileView !== 'lists')) ? `none` : `flex`,
       flexDirection: `column`,
     }}
   >
-    {!isMiddleCollapsed && (
+    {!effectiveMiddleCollapsed && (
       <>
+        {!isMobile && (
         <div id="playlist-header" style={{ flexShrink: 0, minHeight: `32px`, boxSizing: `border-box` }}>
           <div style={{ display: `flex`, width: `100%` }}>
             <button
@@ -2183,6 +2310,7 @@ function App() {
             </button>
           </div>
         </div>
+        )}
         <div id="search-section" className={activeTab === `search` ? `` : `hidden`} style={{ flexGrow: 1, display: `flex`, flexDirection: `column`, overflow: `hidden`, minHeight: 0 }}>
           <div id="search-bar" style={{ position: `relative`, flexShrink: 0 }}>
             <input
@@ -2233,38 +2361,52 @@ function App() {
               searchResults.map((e, t) => (
                 <li
                   key={`${e.uri || e.title}_${t}`}
-                  draggable={true}
-                  onDragStart={(ev) => ev.dataTransfer.setData(`track`, JSON.stringify(e))}
+                  draggable={!isMobile}
+                  onDragStart={!isMobile ? (ev) => ev.dataTransfer.setData(`track`, JSON.stringify(e)) : undefined}
                   onClick={() => handlePlayTrack(e.uri, e.title)}
                   title={e.title}
                   style={{ padding: `6px 8px`, cursor: `pointer`, borderBottom: `1px solid #222`, display: `flex`, justifyContent: `space-between` }}
                 >
-                  <div style={{ flex: 1, minWidth: 0, whiteSpace: `nowrap`, overflow: `hidden`, textOverflow: `ellipsis`, paddingRight: `8px` }}>
-                    {e.title}
-                  </div>
-                  <div style={{ display: `flex`, alignItems: `center`, gap: `4px`, flexShrink: 0 }}>
-                    <span style={{ color: `#888`, fontSize: `10px` }}>{formatTime(e.duration_ms)}</span>
+                  {isMobile ? (
+                    <>
+                      {e.thumbnail && <img className="m-track-thumb" src={e.thumbnail} alt="" loading="lazy" />}
+                      <div className="m-track-text">
+                        <div className="m-track-title">{e.title}</div>
+                        <div className="m-track-sub">{e.author ? `${e.author} • ` : ''}{formatTime(e.duration_ms)}</div>
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ flex: 1, minWidth: 0, whiteSpace: `nowrap`, overflow: `hidden`, textOverflow: `ellipsis`, paddingRight: `8px` }}>
+                      {e.title}
+                    </div>
+                  )}
+                  <div style={{ display: `flex`, alignItems: `center`, gap: isMobile ? `6px` : `4px`, flexShrink: 0 }}>
+                    {!isMobile && <span style={{ color: `#888`, fontSize: `10px` }}>{formatTime(e.duration_ms)}</span>}
                     <button
-                      className="queue-remove-btn"
+                      className={isMobile ? 'm-row-btn' : 'queue-remove-btn'}
                       title="Sonar siguiente"
                       onClick={(ev) => handlePlayNext(e.uri, e.title, ev)}
-                      style={{ color: `#60a5fa`, marginLeft: `2px` }}
+                      style={{ color: `#60a5fa`, marginLeft: isMobile ? 0 : `2px` }}
                     >
                       ⏭
                     </button>
                     {auth.user && (
                       <div className="save-menu-container" style={{ position: `relative` }}>
                         <button
-                          className="queue-star-btn"
+                          className={isMobile ? 'm-row-btn' : 'queue-star-btn'}
                           title="Añadir a Playlist"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setShowSaveMenu(showSaveMenu === `s_${t}` ? null : `s_${t}`);
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            if (isMobile) {
+                              setMobileSaveTrack(e);
+                            } else {
+                              setShowSaveMenu(showSaveMenu === `s_${t}` ? null : `s_${t}`);
+                            }
                           }}
                         >
                           ⭐
                         </button>
-                        {renderSaveMenu(e, `s_${t}`)}
+                        {!isMobile && renderSaveMenu(e, `s_${t}`)}
                       </div>
                     )}
                   </div>
@@ -2302,10 +2444,45 @@ function App() {
                 filteredHistory.slice(historyPage * 15, (historyPage + 1) * 15).map((e, t) => (
                   <li
                     key={`${e.uri || e.title}_${e.played_at || t}`}
-                    draggable={true}
-                    onDragStart={(ev) => ev.dataTransfer.setData(`track`, JSON.stringify(e))}
+                    draggable={!isMobile}
+                    onDragStart={!isMobile ? (ev) => ev.dataTransfer.setData(`track`, JSON.stringify(e)) : undefined}
+                    onClick={isMobile ? () => handlePlayTrack(e.uri, e.title) : undefined}
                     style={{ cursor: `pointer`, display: `flex`, justifyContent: `space-between`, padding: `6px 8px`, borderBottom: `1px solid #333` }}
                   >
+                    {isMobile ? (
+                      <>
+                        {e.thumbnail && <img className="m-track-thumb" src={e.thumbnail} alt="" loading="lazy" />}
+                        <div className="m-track-text">
+                          <div className="m-track-title">{e.title}</div>
+                          <div className="m-track-sub">
+                            {e.played_by_name ? `${e.played_by_name} • ` : ''}{timeAgo(e.played_at)}
+                          </div>
+                        </div>
+                        <div style={{ display: `flex`, gap: `6px`, flexShrink: 0, alignItems: `center` }}>
+                          {auth.user && (
+                            <button
+                              className="m-row-btn"
+                              title="Añadir a Playlist"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setMobileSaveTrack(e);
+                              }}
+                            >
+                              ⭐
+                            </button>
+                          )}
+                          <button
+                            className="m-row-btn"
+                            title="Sonar siguiente"
+                            onClick={(ev) => handlePlayNext(e.uri, e.title, ev)}
+                            style={{ color: `#60a5fa` }}
+                          >
+                            ⏭
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
                     <div className="queue-track-title" style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ whiteSpace: `nowrap`, overflow: `hidden`, textOverflow: `ellipsis` }}>
                         <span style={{ opacity: 0.6, marginRight: `4px` }}>🕒</span> {e.title}
@@ -2354,6 +2531,8 @@ function App() {
                         </button>
                       </div>
                     </div>
+                      </>
+                    )}
                   </li>
                 ))
               )
@@ -2468,15 +2647,31 @@ function App() {
                         }}
                         style={{ cursor: `pointer`, display: `flex`, justifyContent: `space-between`, padding: `6px 8px`, borderBottom: `1px solid #333`, borderTop: playlistDragOverIndex === t ? `2px solid #4ade80` : `2px solid transparent` }}
                       >
-                        <div className="queue-track-title" style={{ flex: 1, minWidth: 0 }}>
-                          <span style={{ opacity: 0.6, marginRight: `4px` }}>🎵</span> {e.title}
-                        </div>
-                        <div className="queue-track-controls" style={{ flexShrink: 0 }}>
-                          <span style={{ fontSize: `10px`, color: `#888` }}>{formatTime(e.duration_ms)}</span>
-                          <button className="queue-remove-btn" title="Sonar siguiente" onClick={(ev) => handlePlayNext(e.uri, e.title, ev)} style={{ color: `#60a5fa`, marginLeft: `4px` }}>⏭</button>
-                          <button className="queue-remove-btn" title="Reproducir" onClick={() => handlePlayTrack(e.uri, e.title)} style={{ color: `#4ade80`, marginLeft: `4px` }}>▶</button>
-                          <button className="queue-remove-btn" title="Quitar de playlist" onClick={() => playlists.removeFromPlaylist(playlists.currentPlaylist.name, e.uri)} style={{ marginLeft: `4px` }}>X</button>
-                        </div>
+                        {isMobile ? (
+                          <>
+                            {e.thumbnail && <img className="m-track-thumb" src={e.thumbnail} alt="" loading="lazy" />}
+                            <div className="m-track-text" onClick={() => handlePlayTrack(e.uri, e.title)}>
+                              <div className="m-track-title">{e.title}</div>
+                              <div className="m-track-sub">{e.author ? `${e.author} • ` : ''}{formatTime(e.duration_ms)}</div>
+                            </div>
+                            <div style={{ display: `flex`, gap: `6px`, flexShrink: 0, alignItems: `center` }}>
+                              <button className="m-row-btn" title="Sonar siguiente" onClick={(ev) => handlePlayNext(e.uri, e.title, ev)} style={{ color: `#60a5fa` }}>⏭</button>
+                              <button className="m-row-btn" title="Quitar de playlist" onClick={(ev) => { ev.stopPropagation(); playlists.removeFromPlaylist(playlists.currentPlaylist.name, e.uri); }} style={{ color: `#ef4444` }}>✕</button>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="queue-track-title" style={{ flex: 1, minWidth: 0 }}>
+                              <span style={{ opacity: 0.6, marginRight: `4px` }}>🎵</span> {e.title}
+                            </div>
+                            <div className="queue-track-controls" style={{ flexShrink: 0 }}>
+                              <span style={{ fontSize: `10px`, color: `#888` }}>{formatTime(e.duration_ms)}</span>
+                              <button className="queue-remove-btn" title="Sonar siguiente" onClick={(ev) => handlePlayNext(e.uri, e.title, ev)} style={{ color: `#60a5fa`, marginLeft: `4px` }}>⏭</button>
+                              <button className="queue-remove-btn" title="Reproducir" onClick={() => handlePlayTrack(e.uri, e.title)} style={{ color: `#4ade80`, marginLeft: `4px` }}>▶</button>
+                              <button className="queue-remove-btn" title="Quitar de playlist" onClick={() => playlists.removeFromPlaylist(playlists.currentPlaylist.name, e.uri)} style={{ marginLeft: `4px` }}>X</button>
+                            </div>
+                          </>
+                        )}
                       </li>
                     ))
                   )}
@@ -2551,8 +2746,8 @@ function App() {
       </>
     )}
   </div>
-  <div className="resize-handle" onMouseDown={startResizeQueue} onTouchStart={startResizeQueue} style={{ cursor: `col-resize`, width: `4px`, background: `var(--wmp-color-menubar-border)`, display: currentView !== 'player' ? 'none' : undefined }}></div>
-  <div id="wmp-queue-panel" className={mobileView === `queue` ? `` : `mobile-hidden`} style={{ width: `${queuePanelWidth}px`, minWidth: `200px`, display: currentView !== 'player' ? 'none' : undefined }}>
+  {!isMobile && <div className="resize-handle" onMouseDown={startResizeQueue} onTouchStart={startResizeQueue} style={{ cursor: `col-resize`, width: `4px`, background: `var(--wmp-color-menubar-border)`, display: currentView !== 'player' ? 'none' : undefined }}></div>}
+  <div id="wmp-queue-panel" className={mobileView === `queue` ? `` : `mobile-hidden`} style={{ width: isMobile ? '100%' : `${queuePanelWidth}px`, minWidth: isMobile ? 0 : `200px`, display: (currentView !== 'player' || (isMobile && mobileView !== 'queue')) ? 'none' : undefined }}>
     <div id="playlist-header" style={{ flexShrink: 0, minHeight: `32px`, boxSizing: `border-box`, display: `flex`, justifyContent: `space-between`, alignItems: `center`, paddingRight: `6px` }}>
       <div style={{ padding: `4px`, fontSize: `11px`, fontWeight: `bold` }}>Cola de Reproducción</div>
       <div style={{ display: `flex`, gap: `4px` }}>
@@ -2598,18 +2793,18 @@ function App() {
           player.queue.map((e, t) => (
             <li
               key={`${e.uri || e.title}_${t}`}
-              draggable={!!auth.user}
-              onContextMenu={auth.user ? (ev) => {
+              draggable={!isMobile && !!auth.user}
+              onContextMenu={!isMobile && auth.user ? (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
                 const x = Math.min(ev.clientX, window.innerWidth - 170);
                 const y = Math.min(ev.clientY, window.innerHeight - 90);
                 setContextMenu({ x, y, index: t });
               } : undefined}
-              onDragStart={auth.user ? (ev) => { setDraggedItemIndex(t); ev.dataTransfer.effectAllowed = `move`; } : undefined}
-              onDragOver={auth.user ? (ev) => { ev.preventDefault(); setDragOverIndex(t); } : undefined}
-              onDragEnd={() => { setDraggedItemIndex(null); setDragOverIndex(null); }}
-              onDrop={auth.user ? (ev) => {
+              onDragStart={!isMobile && auth.user ? (ev) => { setDraggedItemIndex(t); ev.dataTransfer.effectAllowed = `move`; } : undefined}
+              onDragOver={!isMobile && auth.user ? (ev) => { ev.preventDefault(); setDragOverIndex(t); } : undefined}
+              onDragEnd={!isMobile ? () => { setDraggedItemIndex(null); setDragOverIndex(null); } : undefined}
+              onDrop={!isMobile && auth.user ? (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
                 const rawTrack = ev.dataTransfer.getData(`track`);
@@ -2624,21 +2819,46 @@ function App() {
                 setDraggedItemIndex(null);
                 setDragOverIndex(null);
               } : undefined}
-              style={{ cursor: auth.user ? `grab` : `default`, display: `flex`, justifyContent: `space-between`, padding: `6px 8px`, borderBottom: `1px solid #333`, borderTop: dragOverIndex === t ? `2px solid #4ade80` : `2px solid transparent` }}
+              style={{ cursor: !isMobile && auth.user ? `grab` : `default`, display: `flex`, justifyContent: `space-between`, padding: `6px 8px`, borderBottom: `1px solid #333`, borderTop: dragOverIndex === t ? `2px solid #4ade80` : `2px solid transparent` }}
             >
-              <div className="queue-track-title" title={e.title}>
-                <span style={{ opacity: 0.6 }}>≡ {t + 1}.</span> {e.title}
-              </div>
-              <div className="queue-track-controls" style={{ display: `flex`, gap: `4px`, alignItems: `center` }}>
-                <span style={{ fontSize: `10px` }}>{formatTime(e.duration_ms)}</span>
-                {auth.user && (
-                  <div className="save-menu-container" style={{ position: `relative` }}>
-                    <button className="queue-star-btn" title="Añadir a Playlist" onClick={(e) => { e.stopPropagation(); setShowSaveMenu(showSaveMenu === `q_${t}` ? null : `q_${t}`); }}>⭐</button>
-                    {showSaveMenu === `q_${t}` && renderSaveMenu(e, `q_${t}`)}
+              {isMobile ? (
+                <>
+                  {e.thumbnail && <img className="m-track-thumb" src={e.thumbnail} alt="" loading="lazy" />}
+                  <div className="m-track-text">
+                    <div className="m-track-title">{t + 1}. {e.title}</div>
+                    <div className="m-track-sub">{e.author ? `${e.author} • ` : ''}{formatTime(e.duration_ms)}</div>
                   </div>
-                )}
-                <button className="queue-remove-btn" onClick={requireAuth(() => player.remove(t))}>X</button>
-              </div>
+                  {auth.user && (
+                    <button
+                      type="button"
+                      className="m-row-btn more"
+                      aria-label="Opciones de la canción"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setMobileQueueAction({ track: e, index: t });
+                      }}
+                    >
+                      ⋮
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="queue-track-title" title={e.title}>
+                    <span style={{ opacity: 0.6 }}>≡ {t + 1}.</span> {e.title}
+                  </div>
+                  <div className="queue-track-controls" style={{ display: `flex`, gap: `4px`, alignItems: `center` }}>
+                    <span style={{ fontSize: `10px` }}>{formatTime(e.duration_ms)}</span>
+                    {auth.user && (
+                      <div className="save-menu-container" style={{ position: `relative` }}>
+                        <button className="queue-star-btn" title="Añadir a Playlist" onClick={(e) => { e.stopPropagation(); setShowSaveMenu(showSaveMenu === `q_${t}` ? null : `q_${t}`); }}>⭐</button>
+                        {showSaveMenu === `q_${t}` && renderSaveMenu(e, `q_${t}`)}
+                      </div>
+                    )}
+                    <button className="queue-remove-btn" onClick={requireAuth(() => player.remove(t))}>X</button>
+                  </div>
+                </>
+              )}
             </li>
           ))
         )}
@@ -2731,8 +2951,9 @@ function App() {
           backgroundColor: "rgba(0, 0, 0, 0.5)", zIndex: 9999,
           display: "flex", justifyContent: "center", alignItems: "center"
         }}>
-          <div style={{
+          <div className="xp-modal-window" style={{
             width: "350px",
+            maxWidth: "92vw",
             backgroundColor: "#ece9d8",
             border: "1px solid #0054e3",
             borderTopLeftRadius: "5px",
@@ -2842,10 +3063,12 @@ function App() {
           }}
         >
           <div
+            className="xp-modal-window"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "360px",
               maxWidth: "92vw",
+              maxHeight: "88dvh",
               backgroundColor: "#ece9d8",
               border: "1px solid #0054e3",
               borderTopLeftRadius: "5px",
@@ -3031,11 +3254,12 @@ function App() {
           }}
         >
           <div
+            className="xp-modal-window"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "540px",
               maxWidth: "94vw",
-              maxHeight: "82vh",
+              maxHeight: "86dvh",
               backgroundColor: "#ece9d8",
               border: "1px solid #0054e3",
               borderTopLeftRadius: "5px",
@@ -3060,15 +3284,16 @@ function App() {
               alignItems: "center",
               flexShrink: 0
             }}>
-              <span style={{ marginLeft: "2px" }}>📁 Archivo — Registro de Movimientos (Últimas 48 horas)</span>
+              <span style={{ marginLeft: "2px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingRight: "8px" }}>📁 Archivo — Registro de Movimientos (Últimas 48 horas)</span>
               <div
                 onClick={() => setShowActivityModal(false)}
                 style={{
                   background: "linear-gradient(180deg, #e59779 0%, #da5f38 100%)",
                   border: "1px solid white",
                   borderRadius: "3px",
-                  width: "21px",
-                  height: "21px",
+                  width: isMobile ? "28px" : "21px",
+                  height: isMobile ? "28px" : "21px",
+                  flexShrink: 0,
                   display: "flex",
                   justifyContent: "center",
                   alignItems: "center",
@@ -3231,7 +3456,7 @@ function App() {
       )}
 </>
   </div>
-  {isMiniMode && currentView === 'player' && (
+  {effectiveMiniMode && currentView === 'player' && (
     <div className="mini-mode-bar">
       <div className="mini-next-track" title={player.queue?.[0]?.title || 'Cola vacía'}>
         <span style={{ color: '#4ade80', fontWeight: 'bold' }}>Siguiente:</span>{' '}
@@ -3245,6 +3470,24 @@ function App() {
       </div>
     </div>
   )}
+  {isMobile ? (
+    currentView === 'player' && (
+      <MobileControls
+        isPlaying={Boolean(isPlaying)}
+        voiceState={voice.voiceState}
+        wakeEnabled={wake.wakeEnabled}
+        wakeLoading={wake.wakeLoading}
+        hasActiveModeBadge={Boolean(player.status?.shuffle || player.status?.repeat || player.status?.auto_radio || screenWake.deckMode)}
+        onPlayPause={requireAuth(player.pause)}
+        onPrev={requireAuth(player.prev)}
+        onSkip={requireAuth(player.skip)}
+        onSeekCommit={requireAuth((sec) => player.seek(sec))}
+        onVoice={requireAuth(voice.toggleVoice)}
+        onWake={requireAuth(wake.toggleWakeWord)}
+        onOpenSettings={() => setMobileSettingsOpen(true)}
+      />
+    )
+  ) : (
   <div id="wmp-bottom-area" style={{ flexShrink: 0 }}>
     <div id="bottom-info-bar">
       <span id="time-current">0:00</span>
@@ -3455,8 +3698,64 @@ function App() {
       </div>
     </div>
   </div>
-  
-  {contextMenu && (
+  )}
+
+  {isMobile && (
+    <>
+      <MobileSettingsSheet
+        open={mobileSettingsOpen}
+        onClose={() => setMobileSettingsOpen(false)}
+        status={player.status}
+        displayVolume={currentDisplayVolume}
+        onVolumeChange={mobileVolumeChange}
+        onVolumeCommit={mobileVolumeCommit}
+        onToggleMute={requireAuth(mobileToggleMute)}
+        onPreset={requireAuth(applyVolumePreset)}
+        onShuffle={requireAuth(player.toggleShuffle)}
+        onRepeat={requireAuth(player.toggleRepeat)}
+        onAutoRadio={requireAuth(handleToggleAutoRadio)}
+        onStop={requireAuth(player.stop)}
+        deckMode={screenWake.deckMode}
+        deckSupported={screenWake.supported}
+        onToggleDeckMode={screenWake.toggleDeckMode}
+        wakeSensitivity={wake.wakeSensitivity}
+        onCycleSensitivity={cycleWakeSensitivity}
+        voiceFeedback={voiceFeedback}
+        onToggleVoiceFeedback={toggleVoiceFeedback}
+        voiceNotifications={voiceNotifications}
+        onToggleNotifications={toggleDesktopNotif}
+        hasSavedQueue={Boolean(player.status?.has_saved_queue)}
+        onRestoreQueue={requireAuth(handleRestoreQueue)}
+      />
+      <MobileQueueActionSheet
+        open={Boolean(mobileQueueAction)}
+        track={mobileQueueAction?.track}
+        index={mobileQueueAction?.index ?? 0}
+        onClose={() => setMobileQueueAction(null)}
+        onPlayNow={requireAuth(async (idx) => {
+          await player.reorder(idx, 0);
+          await player.skip();
+        })}
+        onMoveTop={requireAuth((idx) => player.reorder(idx, 0))}
+        onOpenSavePlaylist={(track) => setMobileSaveTrack(track)}
+        onRemove={requireAuth((idx) => player.remove(idx))}
+      />
+      <MobileSavePlaylistSheet
+        open={Boolean(mobileSaveTrack)}
+        track={mobileSaveTrack}
+        playlistNames={Object.keys(playlists.playlists || {})}
+        onClose={() => setMobileSaveTrack(null)}
+        onSelectPlaylist={(name, track) => playlists.addToPlaylist(name, track)}
+        onCreateNew={(track) => {
+          openCreatePlaylistModal(async (createdName) => {
+            await playlists.addToPlaylist(createdName, track);
+          });
+        }}
+      />
+    </>
+  )}
+
+  {!isMobile && contextMenu && (
     <div style={{ position: `fixed`, top: contextMenu.y, left: contextMenu.x, zIndex: 1e3, background: `var(--wmp-bg-dark)`, border: `1px solid var(--wmp-silver)`, borderRadius: `4px`, boxShadow: `2px 2px 10px rgba(0,0,0,0.8)`, color: `white`, minWidth: `150px`, fontSize: `13px` }}>
       <div style={{ padding: `8px 12px`, cursor: `pointer`, borderBottom: `1px solid #333` }} onClick={requireAuth(() => { player.reorder(contextMenu.index, 0); setContextMenu(null); })} onMouseEnter={(e) => (e.currentTarget.style.background = `#333`)} onMouseLeave={(e) => (e.currentTarget.style.background = `transparent`)}>
         ⬆️ Mover al tope
