@@ -9,6 +9,31 @@ export class ResilientWakeWordEngine extends WakeWordEngine {
     this._silenceSinceAt = 0;
     this._pendingChunks = 0;
     this._stopped = true;
+    this.maxPendingChunks = Number(options.maxPendingChunks) || 6;
+    this.vadThreshold = typeof options.vadThreshold === 'number' ? options.vadThreshold : 0.5;
+  }
+
+  updateThresholds({ detectionThreshold, vadThreshold, vadHangoverFrames } = {}) {
+    if (typeof detectionThreshold === 'number' && this.config) {
+      this.config.detectionThreshold = detectionThreshold;
+    }
+    if (typeof vadThreshold === 'number') {
+      this.vadThreshold = vadThreshold;
+    }
+    if (typeof vadHangoverFrames === 'number' && this.config) {
+      this.config.vadHangoverFrames = vadHangoverFrames;
+    }
+  }
+
+  cloneAudioStream() {
+    if (!this._mediaStream) return null;
+    const tracks = this._mediaStream.getAudioTracks().filter((t) => t.readyState === 'live');
+    if (!tracks.length) return null;
+    try {
+      return new MediaStream(tracks.map((t) => t.clone()));
+    } catch {
+      return null;
+    }
   }
 
   async start(opts = {}) {
@@ -27,7 +52,7 @@ export class ResilientWakeWordEngine extends WakeWordEngine {
         const chunk = event.data;
         if (!chunk) return;
         this.lastChunkAt = Date.now();
-        if (this._pendingChunks >= 2) {
+        if (this._pendingChunks >= this.maxPendingChunks) {
           return;
         }
         const copy = new Float32Array(chunk);
@@ -105,7 +130,7 @@ export class ResilientWakeWordEngine extends WakeWordEngine {
         return false;
       }
       this._debug('VAD result', { confidence: Number(confidence.toFixed(3)) });
-      return confidence > 0.5;
+      return confidence > this.vadThreshold;
     } catch (err) {
       this.resetVadState();
       this._emitter.emit('error', err);

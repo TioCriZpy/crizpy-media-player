@@ -63,6 +63,9 @@ function App() {
   const [toast, setToast] = useState(null);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showActivityModal, setShowActivityModal] = useState(false);
+  const [voiceFeedback, setVoiceFeedback] = useState(() => localStorage.getItem('crizpy_voice_tts') === '1');
+  const [voiceNotifications, setVoiceNotifications] = useState(() => localStorage.getItem('crizpy_bg_notif') === '1');
+  const lastNotifiedUriRef = useRef(null);
   const [activityFilter, setActivityFilter] = useState('');
   const [activitySourceFilter, setActivitySourceFilter] = useState('all');
   const [xpModal, setXpModal] = useState(null);
@@ -389,6 +392,29 @@ function App() {
 
 
 
+  // Actualizar metadata y notificacion opcional en segundo plano al cambiar cancion
+  useEffect(() => {
+    if (
+      voiceNotifications &&
+      document.hidden &&
+      player.nowPlaying?.uri &&
+      player.nowPlaying.uri !== lastNotifiedUriRef.current &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      lastNotifiedUriRef.current = player.nowPlaying.uri;
+      try {
+        new Notification('Radio CriZpy', {
+          body: `${player.nowPlaying.title}${player.nowPlaying.author ? ` — ${player.nowPlaying.author}` : ''}`,
+          icon: player.nowPlaying.thumbnail || '/crizpy-icon-192.png',
+          silent: true,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }, [player.nowPlaying, voiceNotifications]);
+
   // Actualizar el estado de reproducción para decirle a Windows si estamos sonando o en pausa
 
   useEffect(() => {
@@ -398,16 +424,6 @@ function App() {
       const isPlaying = player.nowPlaying && !player.status?.paused;
 
       navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
-
-      
-
-      // Si estamos "reproduciendo", forzar al audio fantasma a sonar para que Windows preste atención
-
-      if (isPlaying && audioRef.current && audioRef.current.paused) {
-
-        audioRef.current.play().catch(e => console.log("Audio unlock failed:", e));
-
-      }
 
     }
 
@@ -1051,6 +1067,8 @@ function App() {
     currentVolume: player.status?.volume,
     setVolume: player.setVolume,
     onToast: showToast,
+    voiceFeedback,
+    voiceNotifications,
   });
 
   const wake = useWakeWord({
@@ -1058,6 +1076,91 @@ function App() {
     onWakeDetected: voice.startVoice,
     onToast: showToast,
   });
+
+  // Mantener audio fantasma /silence.wav activo cuando suena musica O cuando "Ok CriZpy" esta encendido
+  // para evitar que Brave/Chromium suspenda la pestana cuando esta minimizada o detras de un juego.
+  useEffect(() => {
+    const keepAlive = Boolean(isPlaying || wake.wakeEnabled);
+    if (keepAlive && audioRef.current && audioRef.current.paused) {
+      audioRef.current.play().catch(() => {});
+    }
+  }, [isPlaying, wake.wakeEnabled]);
+
+  const toggleVoiceFeedback = () => {
+    setVoiceFeedback((prev) => {
+      const next = !prev;
+      localStorage.setItem('crizpy_voice_tts', next ? '1' : '0');
+      showToast(next ? '🗣️ Respuesta hablada en segundo plano: ON' : '🗣️ Respuesta hablada: OFF');
+      return next;
+    });
+  };
+
+  const toggleDesktopNotif = async () => {
+    if (!('Notification' in window)) {
+      showToast('Este navegador no soporta notificaciones de escritorio');
+      return;
+    }
+    if (voiceNotifications) {
+      setVoiceNotifications(false);
+      localStorage.setItem('crizpy_bg_notif', '0');
+      showToast('🔔 Notificaciones de escritorio: OFF');
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission();
+    }
+    if (perm === 'granted') {
+      setVoiceNotifications(true);
+      localStorage.setItem('crizpy_bg_notif', '1');
+      showToast('🔔 Notificaciones de escritorio: ON');
+    } else {
+      showToast('Permiso de notificaciones bloqueado en el navegador');
+    }
+  };
+
+  const handleSaveCurrentFavorite = async () => {
+    if (!player.nowPlaying) {
+      showToast('No hay ninguna canción sonando');
+      return;
+    }
+    const res = await player.saveCurrentToPlaylist('Favoritos');
+    if (res) {
+      if (res.already_saved) {
+        showToast(`💛 "${res.title}" ya estaba en Favoritos`);
+      } else {
+        showToast(`❤️ Guardada en Favoritos: ${res.title}`);
+        playlists.fetchPlaylists?.();
+      }
+    }
+  };
+
+  const handleToggleAutoRadio = async () => {
+    const res = await player.toggleAutoRadio();
+    if (res && typeof res.auto_radio === 'boolean') {
+      showToast(res.auto_radio ? '📻 Auto-Radio (cola infinita): ON' : '📻 Auto-Radio: OFF');
+    }
+  };
+
+  const handleRestoreQueue = async () => {
+    const res = await player.restoreQueue();
+    if (res?.restored) {
+      showToast(`🔄 Cola restaurada (${res.restored} canciones)`);
+    }
+  };
+
+  const applyVolumePreset = (vol, label) => {
+    player.setVolume(vol);
+    setLocalVolume(null);
+    showToast(`🔊 ${label}: ${vol}%`);
+  };
+
+  const cycleWakeSensitivity = () => {
+    const order = ['alta', 'normal', 'ruidoso'];
+    const idx = order.indexOf(wake.wakeSensitivity || 'normal');
+    const next = order[(idx + 1) % order.length];
+    wake.setWakeSensitivity(next);
+  };
 
 
 
@@ -1130,6 +1233,10 @@ function App() {
         case 'KeyM':
           e.preventDefault();
           voice.toggleVoice();
+          break;
+        case 'KeyF':
+          e.preventDefault();
+          handleSaveCurrentFavorite();
           break;
       }
     };
@@ -1663,6 +1770,27 @@ function App() {
               <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); requireAuth(wake.toggleWakeWord)(); }}>
                 👂 {wake.wakeEnabled ? 'Apagar "Ok CriZpy"' : 'Activar "Ok CriZpy"'}
               </div>
+              <div className="xp-menu-item" onClick={() => { cycleWakeSensitivity(); }}>
+                🎚️ Sensibilidad: {wake.wakeSensitivity === 'alta' ? 'Alta' : wake.wakeSensitivity === 'ruidoso' ? 'Ruidoso' : 'Normal'}
+              </div>
+              <div className="xp-menu-item" onClick={() => { toggleVoiceFeedback(); }}>
+                🗣️ Respuesta hablada en juego: {voiceFeedback ? 'ON' : 'OFF'}
+              </div>
+              <div className="xp-menu-item" onClick={() => { toggleDesktopNotif(); }}>
+                🔔 Notificaciones segundo plano: {voiceNotifications ? 'ON' : 'OFF'}
+              </div>
+              <div className="xp-menu-divider" />
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); requireAuth(handleToggleAutoRadio)(); }}>
+                📻 Auto-Radio (cola infinita): {player.status?.auto_radio ? 'ON' : 'OFF'}
+              </div>
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); requireAuth(handleSaveCurrentFavorite)(); }}>
+                ❤️ Guardar actual en Favoritos (F)
+              </div>
+              {player.status?.has_saved_queue && (
+                <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); requireAuth(handleRestoreQueue)(); }}>
+                  🔄 Restaurar última cola guardada
+                </div>
+              )}
               <div className="xp-menu-divider" />
               <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); handleSaveQueueAsPlaylist(); }}>
                 💾 Guardar cola como Playlist
@@ -1971,10 +2099,21 @@ function App() {
 
                 <div id="track-artist">{player.nowPlaying ? player.nowPlaying.author : "No hay nada sonando"}</div>
 
-                <div id="track-title-text" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', minWidth: 0 }}>
+                  <div id="track-title-text" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
 
-                  {player.nowPlaying ? player.nowPlaying.title : "CriZpy Media Player"}
+                    {player.nowPlaying ? player.nowPlaying.title : "CriZpy Media Player"}
 
+                  </div>
+                  {player.nowPlaying && auth.user && (
+                    <button
+                      className="fav-now-btn"
+                      title="Guardar en Favoritos (Tecla F)"
+                      onClick={requireAuth(handleSaveCurrentFavorite)}
+                    >
+                      ❤️
+                    </button>
+                  )}
                 </div>
 
               </div>
@@ -2417,6 +2556,15 @@ function App() {
     <div id="playlist-header" style={{ flexShrink: 0, minHeight: `32px`, boxSizing: `border-box`, display: `flex`, justifyContent: `space-between`, alignItems: `center`, paddingRight: `6px` }}>
       <div style={{ padding: `4px`, fontSize: `11px`, fontWeight: `bold` }}>Cola de Reproducción</div>
       <div style={{ display: `flex`, gap: `4px` }}>
+        {(!player.queue || player.queue.length === 0) && player.status?.has_saved_queue && auth.user && (
+          <button
+            onClick={requireAuth(handleRestoreQueue)}
+            title="Restaurar última cola guardada"
+            style={{ background: `var(--wmp-grad-btn)`, color: `var(--wmp-text-btn)`, border: `1px solid var(--wmp-color-btn-border)`, borderRadius: `3px`, padding: `2px 6px`, fontSize: `10px`, cursor: `pointer` }}
+          >
+            🔄 Restaurar
+          </button>
+        )}
         <button
           onClick={handleSaveQueueAsPlaylist}
           title="Guardar cola actual como Playlist"
@@ -3208,6 +3356,19 @@ function App() {
       </div>
       <button className={`toggle-btn ${player.status?.shuffle ? `active` : ``}`} title={player.status?.shuffle ? `Aleatorio: ON` : `Aleatorio: OFF`} onClick={requireAuth(player.toggleShuffle)}>🔀</button>
       <button className={`toggle-btn ${player.status?.repeat ? `active` : ``}`} title={player.status?.repeat ? `Repetir: ON` : `Repetir: OFF`} onClick={requireAuth(player.toggleRepeat)}>🔁</button>
+      <button
+        id="btn-autoradio"
+        className={`toggle-btn ${player.status?.auto_radio ? 'active' : ''}`}
+        title={player.status?.auto_radio ? 'Auto-Radio (cola infinita): ON' : 'Activar Auto-Radio (cola infinita)'}
+        onClick={requireAuth(handleToggleAutoRadio)}
+      >
+        📻
+      </button>
+      <div className="vol-presets" title="Perfiles rápidos de volumen">
+        <button className={`preset-pill ${(player.status?.volume ?? 0) === 15 ? 'active' : ''}`} title="Modo Gaming (15%)" onClick={requireAuth(() => applyVolumePreset(15, 'Modo Gaming'))}>🎮</button>
+        <button className={`preset-pill ${(player.status?.volume ?? 0) === 45 ? 'active' : ''}`} title="Modo Normal (45%)" onClick={requireAuth(() => applyVolumePreset(45, 'Modo Normal'))}>🎧</button>
+        <button className={`preset-pill ${(player.status?.volume ?? 0) === 85 ? 'active' : ''}`} title="Modo Rumba (85%)" onClick={requireAuth(() => applyVolumePreset(85, 'Modo Rumba'))}>🔥</button>
+      </div>
       <button
         id="btn-voice"
         className={`toggle-btn voice-btn ${voice.voiceState}`}

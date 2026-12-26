@@ -2,9 +2,15 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 
 const BASE_MODELS_URL = '/openwakeword/models';
 const ORT_WASM_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/';
-const WATCHDOG_INTERVAL_MS = 4000;
+const WATCHDOG_INTERVAL_MS = 3500;
 const SOFT_RECYCLE_MS = 20 * 60 * 1000;
 const RETRY_DELAYS_MS = [400, 1200, 2500];
+
+const SENSITIVITY_PRESETS = {
+  alta: { label: 'Alta', detectionThreshold: 0.18, vadThreshold: 0.38, vadHangoverFrames: 26 },
+  normal: { label: 'Normal', detectionThreshold: 0.25, vadThreshold: 0.5, vadHangoverFrames: 20 },
+  ruidoso: { label: 'Ruidoso', detectionThreshold: 0.35, vadThreshold: 0.62, vadHangoverFrames: 16 },
+};
 
 async function hasCustomOkCrizpyModel() {
   try {
@@ -20,8 +26,14 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
   const [wakeEnabled, setWakeEnabled] = useState(false);
   const [wakeLoading, setWakeLoading] = useState(false);
   const [wakeKeyword, setWakeKeyword] = useState('ok_crizpy');
+  const [wakeSensitivity, setWakeSensitivityState] = useState(() => {
+    const saved = localStorage.getItem('wake_sensitivity');
+    return saved && SENSITIVITY_PRESETS[saved] ? saved : 'normal';
+  });
 
   const engineRef = useRef(null);
+  const sensitivityRef = useRef(wakeSensitivity);
+  sensitivityRef.current = wakeSensitivity;
   const runningRef = useRef(false);
   const enabledRef = useRef(false);
   const loadingRef = useRef(false);
@@ -82,25 +94,40 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
 
     setWakeKeyword(keyword);
 
+    const preset = SENSITIVITY_PRESETS[sensitivityRef.current] || SENSITIVITY_PRESETS.normal;
     const engine = new ResilientWakeWordEngine({
       baseAssetUrl: BASE_MODELS_URL,
       ortWasmPath: ORT_WASM_CDN,
       keywords: [keyword],
       modelFiles,
-      detectionThreshold: hasCustom ? 0.25 : 0.5,
-      vadHangoverFrames: 20,
-      cooldownMs: 2500,
+      detectionThreshold: hasCustom ? preset.detectionThreshold : 0.5,
+      vadThreshold: preset.vadThreshold,
+      vadHangoverFrames: preset.vadHangoverFrames,
+      maxPendingChunks: 6,
+      cooldownMs: 2200,
       debug: localStorage.getItem('wake_debug') === '1',
     });
 
     engine.on('detect', async () => {
       if (!enabledRef.current || detectingRef.current) return;
       detectingRef.current = true;
+      let clonedStream = null;
       try {
+        // Clone live mic track before stopping wake engine to eliminate getUserMedia gap
+        clonedStream = engine.cloneAudioStream?.() || null;
         await stopEngine();
-        const started = await onWakeRef.current?.();
-        if (started === false && enabledRef.current && voiceStateRef.current === 'idle') {
-          scheduleResumeRef.current?.(450, 0);
+        const started = await onWakeRef.current?.({ fromWake: true, stream: clonedStream });
+        if (started === false) {
+          if (clonedStream) {
+            clonedStream.getTracks().forEach((t) => t.stop());
+          }
+          if (enabledRef.current && voiceStateRef.current === 'idle') {
+            scheduleResumeRef.current?.(400, 0);
+          }
+        }
+      } catch {
+        if (clonedStream) {
+          clonedStream.getTracks().forEach((t) => t.stop());
         }
       } finally {
         detectingRef.current = false;
@@ -261,9 +288,8 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
     }, WATCHDOG_INTERVAL_MS);
 
     const onVisibility = () => {
-      if (!document.hidden) {
-        setTimeout(() => checkAndRecover('visibility'), 250);
-      }
+      // Check recovery both when returning and shortly after going hidden (gaming/minimized)
+      setTimeout(() => checkAndRecover(document.hidden ? 'hidden' : 'visibility'), 250);
     };
     const onFocus = () => {
       setTimeout(() => checkAndRecover('focus'), 250);
@@ -292,6 +318,22 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
     };
   }, [clearResumeTimer, stopEngine]);
 
+  const setWakeSensitivity = useCallback((mode) => {
+    if (!SENSITIVITY_PRESETS[mode]) return;
+    sensitivityRef.current = mode;
+    setWakeSensitivityState(mode);
+    localStorage.setItem('wake_sensitivity', mode);
+    const preset = SENSITIVITY_PRESETS[mode];
+    if (engineRef.current) {
+      engineRef.current.updateThresholds({
+        detectionThreshold: wakeKeyword === 'ok_crizpy' ? preset.detectionThreshold : 0.5,
+        vadThreshold: preset.vadThreshold,
+        vadHangoverFrames: preset.vadHangoverFrames,
+      });
+    }
+    onToastRef.current?.(`👂 Sensibilidad "Ok CriZpy": ${preset.label}`);
+  }, [wakeKeyword]);
+
   const wakeLabel = wakeKeyword === 'ok_crizpy' ? 'Ok CriZpy' : 'Hey Jarvis (temporal)';
 
   return {
@@ -299,6 +341,8 @@ export function useWakeWord({ voiceState, onWakeDetected, onToast }) {
     wakeLoading,
     wakeKeyword,
     wakeLabel,
+    wakeSensitivity,
+    setWakeSensitivity,
     toggleWakeWord,
   };
 }

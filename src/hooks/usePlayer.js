@@ -26,12 +26,12 @@ export function usePlayer() {
   const [listeners, setListeners] = useState([]);
   const [channelName, setChannelName] = useState('');
 
-  const progressRef = useRef({ position: 0, duration: 0 });
+  const progressRef = useRef({ position: 0, duration: 0, ts: 0 });
 
   const syncProgressDom = (posMs, durMs) => {
     const pos = Math.max(0, posMs || 0);
     const dur = Math.max(0, durMs || 0);
-    progressRef.current = { position: pos, duration: dur };
+    progressRef.current = { position: pos, duration: dur, ts: Date.now() };
 
     const timeCur = document.getElementById('time-current');
     const timeTot = document.getElementById('time-total');
@@ -155,6 +155,28 @@ export function usePlayer() {
     };
   }, []);
 
+  // Smooth progress interpolation every 250ms between 1s WebSocket ticks
+  useEffect(() => {
+    if (!nowPlaying || status?.paused) return;
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      const { position, duration, ts } = progressRef.current;
+      if (!duration || !ts) return;
+      const elapsed = Date.now() - ts;
+      if (elapsed <= 0 || elapsed > 4000) return;
+      const est = Math.min(duration, position + elapsed);
+      const timeCur = document.getElementById('time-current');
+      const slider = document.getElementById('seek-slider');
+      if (timeCur) timeCur.innerText = formatProgressTime(est);
+      if (slider && slider.dataset.isSeeking !== 'true') {
+        const pct = Math.min(100, (est / duration) * 100);
+        slider.value = pct;
+        slider.style.setProperty('--val', `${pct}%`);
+      }
+    }, 250);
+    return () => clearInterval(id);
+  }, [nowPlaying, status?.paused]);
+
   // Funciones REST helper
   const apiCall = async (endpoint, method = 'GET', body = null) => {
     try {
@@ -202,7 +224,9 @@ export function usePlayer() {
         paused: res.paused,
         volume: res.volume,
         repeat: res.repeat,
-        shuffle: res.shuffle
+        shuffle: res.shuffle,
+        auto_radio: res.auto_radio,
+        has_saved_queue: res.has_saved_queue
       }));
     } else {
       setNowPlaying(null);
@@ -281,6 +305,21 @@ export function usePlayer() {
   const disconnect = () => apiCall('/disconnect', 'POST');
   const toggleShuffle = () => apiCall('/shuffle', 'POST').then(() => fetchStatus());
   const toggleRepeat = () => apiCall('/repeat', 'POST').then(() => fetchStatus());
+  const toggleAutoRadio = (enabled = null) => apiCall('/auto_radio', 'POST', { enabled }).then((res) => {
+    if (res && typeof res.auto_radio === 'boolean') {
+      setStatus((prev) => ({ ...prev, auto_radio: res.auto_radio }));
+    }
+    return res;
+  });
+  const saveCurrentToPlaylist = (playlistName = 'Favoritos') => apiCall('/playlists/save_current', 'POST', { playlist_name: playlistName });
+  const restoreQueue = () => apiCall('/queue/restore', 'POST').then((res) => {
+    if (res?.restored) {
+      fetchStatus();
+      fetchNowPlaying();
+      fetchQueue();
+    }
+    return res;
+  });
   const getProgress = () => progressRef.current;
 
   return {
@@ -309,6 +348,9 @@ export function usePlayer() {
     reorder,
     disconnect,
     toggleShuffle,
-    toggleRepeat
+    toggleRepeat,
+    toggleAutoRadio,
+    saveCurrentToPlaylist,
+    restoreQueue
   };
 }
