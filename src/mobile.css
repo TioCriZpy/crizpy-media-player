@@ -856,3 +856,32 @@
     height: 34px;
   }
 }
+
+/* Short-height landscape safety (prevents XP login clipping even with pointer: fine) */
+@media (max-height: 500px) {
+  .xp-login-top {
+    height: 30px !important;
+  }
+  .xp-login-middle {
+    padding: 8px 16px !important;
+    overflow-y: auto !important;
+  }
+  .xp-logo {
+    margin-bottom: 6px !important;
+  }
+  .xp-logo img {
+    height: 36px !important;
+    margin-bottom: 4px !important;
+  }
+  .xp-welcome-text {
+    font-size: 14px !important;
+  }
+  .xp-login-bottom {
+    height: 44px !important;
+    min-height: 44px !important;
+    padding: 4px 16px !important;
+  }
+  .sidebar-logo {
+    display: none !important;
+  }
+}
