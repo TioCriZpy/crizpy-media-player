@@ -27,6 +27,7 @@ export function usePlayer() {
   const [channelName, setChannelName] = useState('');
 
   const progressRef = useRef({ position: 0, duration: 0, ts: 0 });
+  const lastLocalVolRef = useRef({ value: null, ts: 0 });
 
   const syncProgressDom = (posMs, durMs) => {
     const pos = Math.max(0, posMs || 0);
@@ -92,7 +93,18 @@ export function usePlayer() {
             setListeners(data.listeners || []);
             setChannelName(data.channel_name || '');
           } else if (type === 'state_change') {
-            setStatus((prev) => ({ ...prev, ...data }));
+            setStatus((prev) => {
+              const next = { ...prev, ...data };
+              if (
+                typeof data.volume === 'number' &&
+                lastLocalVolRef.current.value !== null &&
+                Date.now() - lastLocalVolRef.current.ts < 900 &&
+                data.volume !== lastLocalVolRef.current.value
+              ) {
+                next.volume = lastLocalVolRef.current.value;
+              }
+              return next;
+            });
           } else if (type === 'track_added') {
             if (window.showToastCallback) window.showToastCallback(`Se agregó: ${data.title}`);
           } else if (type === 'toast') {
@@ -276,7 +288,15 @@ export function usePlayer() {
     }
     return res;
   });
-  const setVolume = (vol, silent = false) => apiCall('/volume', 'POST', { volume: parseInt(vol), silent: Boolean(silent) });
+  const setVolume = (vol, silent = false) => {
+    const clamped = Math.max(0, Math.min(150, Math.round(Number(vol))));
+    if (!Number.isFinite(clamped)) return Promise.resolve(null);
+    if (!silent) {
+      lastLocalVolRef.current = { value: clamped, ts: Date.now() };
+      setStatus((prev) => ({ ...prev, volume: clamped }));
+    }
+    return apiCall('/volume', 'POST', { volume: clamped, silent: Boolean(silent) });
+  };
   const seek = (pos) => apiCall('/seek', 'POST', { position: parseInt(pos) }).then((res) => {
     if (res && typeof res.position_ms === 'number') {
       syncProgressDom(res.position_ms, progressRef.current.duration);

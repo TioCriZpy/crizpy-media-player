@@ -376,6 +376,13 @@
     height: 28px;
     background: transparent;
     margin: 0;
+    touch-action: none;
+  }
+
+  .m-seek-row .seek-preview {
+    bottom: calc(100% + 10px);
+    font-size: 12px;
+    padding: 3px 8px;
   }
 
   .m-seek-slider::-webkit-slider-runnable-track {

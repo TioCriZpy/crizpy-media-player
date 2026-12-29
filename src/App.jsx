@@ -26,6 +26,8 @@ import { MobileSettingsSheet } from './components/mobile/MobileSettingsSheet';
 
 import { MobileQueueActionSheet, MobileSavePlaylistSheet } from './components/mobile/MobileTrackActions';
 
+import { WakeCalibratorModal } from './components/WakeCalibratorModal';
+
 import './App.css';
 
 
@@ -87,6 +89,7 @@ function App() {
   const [toast, setToast] = useState(null);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showActivityModal, setShowActivityModal] = useState(false);
+  const [showWakeCalibrator, setShowWakeCalibrator] = useState(false);
   const [voiceFeedback, setVoiceFeedback] = useState(() => localStorage.getItem('crizpy_voice_tts') === '1');
   const [voiceNotifications, setVoiceNotifications] = useState(() => localStorage.getItem('crizpy_bg_notif') === '1');
   const lastNotifiedUriRef = useRef(null);
@@ -101,17 +104,92 @@ function App() {
   const searchReqIdRef = useRef(0);
   const lastNonZeroVolumeRef = useRef(100);
   const volDraggingRef = useRef(false);
+  const volThrottleRef = useRef(0);
+  const volPendingTimerRef = useRef(null);
   const seekDraggingRef = useRef(false);
+  const [seekPreview, setSeekPreview] = useState(null); // { pct, timeMs, dragging } | null
+
+  const updateSeekPreviewFromValue = (el, dragging) => {
+    const dur = Number(el?.dataset?.duration || 0);
+    if (dur <= 0) {
+      setSeekPreview(null);
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, Number(el.value)));
+    setSeekPreview({ pct, timeMs: (pct / 100) * dur, dragging });
+  };
+
+  const updateSeekPreviewFromPointer = (e, forceDragging) => {
+    const el = e.currentTarget;
+    const dur = Number(el?.dataset?.duration || 0);
+    if (dur <= 0) {
+      setSeekPreview(null);
+      return;
+    }
+    const dragging = forceDragging ?? seekDraggingRef.current;
+    if (dragging && forceDragging === undefined) {
+      updateSeekPreviewFromValue(el, true);
+      return;
+    }
+    if (!dragging && e.pointerType !== 'mouse') return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+    setSeekPreview({ pct, timeMs: (pct / 100) * dur, dragging });
+  };
+
+  const finishDesktopSeek = (el) => {
+    if (!seekDraggingRef.current) return;
+    seekDraggingRef.current = false;
+    if (el) {
+      el.dataset.isSeeking = '';
+      if (auth.user) {
+        const dur = Number(el.dataset.duration || 0);
+        if (dur > 0) player.seek((Number(el.value) / 100) * (dur / 1000));
+      }
+    }
+    setSeekPreview(null);
+  };
 
 
 
   const [localVolume, setLocalVolume] = useState(null);
 
-  // Non-linear volume mapping to give more control at low volumes
+  // Smooth perceptual volume curve (realistic loudness ramp without squishing upper half)
+  const VOL_CURVE = 1.65;
+  const displayToRealVolume = (val) => {
+    const n = Math.max(0, Math.min(100, Number(val)));
+    return Math.round(Math.pow(n / 100, VOL_CURVE) * 100);
+  };
+  const realToDisplayVolume = (val) => {
+    const n = Math.max(0, Math.min(100, Number(val)));
+    return Math.round(Math.pow(n / 100, 1 / VOL_CURVE) * 100);
+  };
 
-  const displayToRealVolume = (val) => Math.round(Math.pow(val / 100, 2) * 100);
+  const commitVolumeThrottled = (realVol) => {
+    const now = Date.now();
+    if (now - volThrottleRef.current >= 90) {
+      volThrottleRef.current = now;
+      if (volPendingTimerRef.current) {
+        clearTimeout(volPendingTimerRef.current);
+        volPendingTimerRef.current = null;
+      }
+      player.setVolume(realVol);
+    } else {
+      if (volPendingTimerRef.current) clearTimeout(volPendingTimerRef.current);
+      volPendingTimerRef.current = setTimeout(() => {
+        volThrottleRef.current = Date.now();
+        volPendingTimerRef.current = null;
+        player.setVolume(realVol);
+      }, 90);
+    }
+  };
 
-  const realToDisplayVolume = (val) => Math.round(Math.sqrt(val / 100) * 100);
+  useEffect(() => {
+    return () => {
+      if (volPendingTimerRef.current) clearTimeout(volPendingTimerRef.current);
+    };
+  }, []);
 
 
 
@@ -293,6 +371,10 @@ function App() {
   const [newPlaylistName, setNewPlaylistName] = useState('');
 
   const [showSaveMenu, setShowSaveMenu] = useState(null); // track index or null
+  const [saveMenuPos, setSaveMenuPos] = useState(null); // { right, top?, bottom? }
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('wmp-sidebarCollapsed') === 'true');
+  const [miniQueueOpen, setMiniQueueOpen] = useState(false);
+  useEffect(() => { localStorage.setItem('wmp-sidebarCollapsed', String(sidebarCollapsed)); }, [sidebarCollapsed]);
 
   
 
@@ -1602,15 +1684,54 @@ function App() {
 
 
 
+  useEffect(() => {
+    if (!showSaveMenu) return;
+    const closeOnScroll = (e) => {
+      if (e.target && e.target.closest?.('.save-menu-dropdown')) return;
+      setShowSaveMenu(null);
+      setSaveMenuPos(null);
+    };
+    window.addEventListener('scroll', closeOnScroll, true);
+    return () => window.removeEventListener('scroll', closeOnScroll, true);
+  }, [showSaveMenu]);
+
+  const openSaveMenuAt = (ev, indexId) => {
+    ev.stopPropagation();
+    if (showSaveMenu === indexId) {
+      setShowSaveMenu(null);
+      setSaveMenuPos(null);
+      return;
+    }
+    const rect = ev.currentTarget.getBoundingClientRect();
+    const openUp = (window.innerHeight - rect.bottom) < 220;
+    const right = Math.max(8, window.innerWidth - rect.right);
+    setSaveMenuPos(
+      openUp
+        ? { right, bottom: window.innerHeight - rect.top + 4 }
+        : { right, top: rect.bottom + 4 }
+    );
+    setShowSaveMenu(indexId);
+  };
+
   const renderSaveMenu = (track, indexId) => {
 
     if (showSaveMenu !== indexId) return null;
 
-    const isSearch = indexId.startsWith('s_');
+    const posStyle = saveMenuPos
+      ? {
+          position: 'fixed',
+          right: `${saveMenuPos.right}px`,
+          ...(saveMenuPos.top !== undefined ? { top: `${saveMenuPos.top}px` } : {}),
+          ...(saveMenuPos.bottom !== undefined ? { bottom: `${saveMenuPos.bottom}px` } : {}),
+          maxHeight: '220px',
+          overflowY: 'auto',
+          zIndex: 1500,
+        }
+      : undefined;
 
     return (
 
-      <div className="save-menu-dropdown" onClick={(e) => e.stopPropagation()}>
+      <div className="save-menu-dropdown" style={posStyle} onClick={(e) => e.stopPropagation()}>
 
         <div style={{ padding: '4px', fontSize: '11px', borderBottom: '1px solid #444', marginBottom: '4px', color: '#ccc' }}>Guardar en:</div>
 
@@ -1718,7 +1839,7 @@ function App() {
 
           <span className={`dot ${player.isConnected ? 'connected' : 'disconnected'}`} style={{ marginRight: '8px' }} title={player.isConnected ? 'Conectado al bot' : 'Desconectado'}></span>
 
-          {isMiniMode && currentView === 'player' ? 'CriZpy Mini Player' : 'CriZpy Media Player'}
+          {effectiveMiniMode && currentView === 'player' ? 'CriZpy Mini Player' : 'CriZpy Media Player'}
 
         </div>
 
@@ -1855,7 +1976,10 @@ function App() {
                 👂 {wake.wakeEnabled ? 'Apagar "Ok CriZpy"' : 'Activar "Ok CriZpy"'}
               </div>
               <div className="xp-menu-item" onClick={() => { cycleWakeSensitivity(); }}>
-                🎚️ Sensibilidad: {wake.wakeSensitivity === 'alta' ? 'Alta' : wake.wakeSensitivity === 'ruidoso' ? 'Ruidoso' : 'Normal'}
+                🎚️ Sensibilidad: {wake.wakeSensitivity === 'alta' ? 'Alta' : wake.wakeSensitivity === 'ruidoso' ? 'Ruidoso' : wake.wakeSensitivity === 'custom' ? `Custom (${wake.wakeThreshold.toFixed(2)})` : 'Normal'}
+              </div>
+              <div className="xp-menu-item" onClick={() => { setToolsMenuOpen(false); setShowWakeCalibrator(true); }}>
+                🎛️ Calibrar &quot;Ok CriZpy&quot;...
               </div>
               <div className="xp-menu-item" onClick={() => { toggleVoiceFeedback(); }}>
                 🗣️ Respuesta hablada en juego: {voiceFeedback ? 'ON' : 'OFF'}
@@ -2008,6 +2132,17 @@ function App() {
 
         <div className="spacer"></div>
 
+        {auth.user && !player.status?.connected && !(player.listeners && player.listeners.length > 0) && (
+          <button
+            type="button"
+            className="desktop-connect-chip"
+            title="Conectar bot a tu canal de voz"
+            onClick={requireAuth(player.summon)}
+          >
+            🔊 Conectar
+          </button>
+        )}
+
         {auth.user ? (
 
           <div className="auth-profile-container" style={{ position: 'relative' }}>
@@ -2127,11 +2262,20 @@ function App() {
         {/* Left Sidebar */}
         {!isMobile && (
 
-        <div id="wmp-sidebar" style={{ overflow: "hidden", whiteSpace: "nowrap", flexShrink: 0 }}>
+        <div id="wmp-sidebar" className={sidebarCollapsed ? 'collapsed' : ''} style={{ overflow: "hidden", whiteSpace: "nowrap", flexShrink: 0 }}>
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            title={sidebarCollapsed ? 'Expandir barra lateral' : 'Contraer a iconos'}
+            onClick={() => setSidebarCollapsed((v) => !v)}
+          >
+            {sidebarCollapsed ? '»' : '«'}
+          </button>
 
           <button 
 
             className={`sidebar-btn ${currentView === 'home' ? 'active' : ''}`}
+            title="Guía multimedia"
 
             onClick={() => setCurrentView('home')}
 
@@ -2362,10 +2506,11 @@ function App() {
                 <li
                   key={`${e.uri || e.title}_${t}`}
                   draggable={!isMobile}
+                  className={showSaveMenu === `s_${t}` ? 'd-menu-open' : ''}
                   onDragStart={!isMobile ? (ev) => ev.dataTransfer.setData(`track`, JSON.stringify(e)) : undefined}
                   onClick={() => handlePlayTrack(e.uri, e.title)}
                   title={e.title}
-                  style={{ padding: `6px 8px`, cursor: `pointer`, borderBottom: `1px solid #222`, display: `flex`, justifyContent: `space-between` }}
+                  style={{ padding: `6px 8px`, cursor: `pointer`, borderBottom: `1px solid #222`, display: `flex`, justifyContent: `space-between`, alignItems: `center`, gap: `8px` }}
                 >
                   {isMobile ? (
                     <>
@@ -2376,39 +2521,45 @@ function App() {
                       </div>
                     </>
                   ) : (
-                    <div style={{ flex: 1, minWidth: 0, whiteSpace: `nowrap`, overflow: `hidden`, textOverflow: `ellipsis`, paddingRight: `8px` }}>
-                      {e.title}
-                    </div>
+                    <>
+                      {e.thumbnail && <img className="d-track-thumb" src={e.thumbnail} alt="" loading="lazy" />}
+                      <div className="d-track-text">
+                        <div className="d-track-title">{e.title}</div>
+                        <div className="d-track-sub">{e.author || 'YouTube'}</div>
+                      </div>
+                    </>
                   )}
                   <div style={{ display: `flex`, alignItems: `center`, gap: isMobile ? `6px` : `4px`, flexShrink: 0 }}>
-                    {!isMobile && <span style={{ color: `#888`, fontSize: `10px` }}>{formatTime(e.duration_ms)}</span>}
-                    <button
-                      className={isMobile ? 'm-row-btn' : 'queue-remove-btn'}
-                      title="Sonar siguiente"
-                      onClick={(ev) => handlePlayNext(e.uri, e.title, ev)}
-                      style={{ color: `#60a5fa`, marginLeft: isMobile ? 0 : `2px` }}
-                    >
-                      ⏭
-                    </button>
-                    {auth.user && (
-                      <div className="save-menu-container" style={{ position: `relative` }}>
-                        <button
-                          className={isMobile ? 'm-row-btn' : 'queue-star-btn'}
-                          title="Añadir a Playlist"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            if (isMobile) {
-                              setMobileSaveTrack(e);
-                            } else {
-                              setShowSaveMenu(showSaveMenu === `s_${t}` ? null : `s_${t}`);
-                            }
-                          }}
-                        >
-                          ⭐
-                        </button>
-                        {!isMobile && renderSaveMenu(e, `s_${t}`)}
-                      </div>
-                    )}
+                    {!isMobile && <span className="d-track-dur">{formatTime(e.duration_ms)}</span>}
+                    <div className={isMobile ? '' : 'd-row-actions'} style={{ display: `flex`, alignItems: `center`, gap: isMobile ? `6px` : `4px` }}>
+                      <button
+                        className={isMobile ? 'm-row-btn' : 'queue-remove-btn'}
+                        title="Sonar siguiente"
+                        onClick={(ev) => handlePlayNext(e.uri, e.title, ev)}
+                        style={{ color: `#60a5fa`, marginLeft: isMobile ? 0 : `2px` }}
+                      >
+                        ⏭
+                      </button>
+                      {auth.user && (
+                        <div className="save-menu-container" style={{ position: `relative` }}>
+                          <button
+                            className={isMobile ? 'm-row-btn' : 'queue-star-btn'}
+                            title="Añadir a Playlist"
+                            onClick={(ev) => {
+                              if (isMobile) {
+                                ev.stopPropagation();
+                                setMobileSaveTrack(e);
+                              } else {
+                                openSaveMenuAt(ev, `s_${t}`);
+                              }
+                            }}
+                          >
+                            ⭐
+                          </button>
+                          {!isMobile && renderSaveMenu(e, `s_${t}`)}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </li>
               ))
@@ -2445,9 +2596,10 @@ function App() {
                   <li
                     key={`${e.uri || e.title}_${e.played_at || t}`}
                     draggable={!isMobile}
+                    className={showSaveMenu === `h_${t}` ? 'd-menu-open' : ''}
                     onDragStart={!isMobile ? (ev) => ev.dataTransfer.setData(`track`, JSON.stringify(e)) : undefined}
                     onClick={isMobile ? () => handlePlayTrack(e.uri, e.title) : undefined}
-                    style={{ cursor: `pointer`, display: `flex`, justifyContent: `space-between`, padding: `6px 8px`, borderBottom: `1px solid #333` }}
+                    style={{ cursor: `pointer`, display: `flex`, justifyContent: `space-between`, alignItems: `center`, gap: `8px`, padding: `6px 8px`, borderBottom: `1px solid #333` }}
                   >
                     {isMobile ? (
                       <>
@@ -2483,53 +2635,42 @@ function App() {
                       </>
                     ) : (
                       <>
-                    <div className="queue-track-title" style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ whiteSpace: `nowrap`, overflow: `hidden`, textOverflow: `ellipsis` }}>
-                        <span style={{ opacity: 0.6, marginRight: `4px` }}>🕒</span> {e.title}
+                    {e.thumbnail && <img className="d-track-thumb" src={e.thumbnail} alt="" loading="lazy" />}
+                    <div className="d-track-text">
+                      <div className="d-track-title" title={e.title}>{e.title}</div>
+                      <div className="d-track-sub">
+                        {e.played_by_name ? `Pedido por ${e.played_by_name} • ` : ''}{timeAgo(e.played_at)}
                       </div>
-                      {e.played_by_name && (
-                        <div style={{ fontSize: `9px`, color: `#888`, marginTop: `2px`, marginLeft: `16px` }}>
-                          Pedido por: {e.played_by_name}
+                    </div>
+                    <div className="d-row-actions" style={{ display: `flex`, gap: `4px`, alignItems: `center`, flexShrink: 0 }}>
+                      {auth.user && (
+                        <div className="save-menu-container" style={{ position: `relative` }}>
+                          <button
+                            className="queue-star-btn"
+                            title="Añadir a Playlist"
+                            onClick={(ev) => openSaveMenuAt(ev, `h_${t}`)}
+                          >
+                            ⭐
+                          </button>
+                          {renderSaveMenu(e, `h_${t}`)}
                         </div>
                       )}
-                    </div>
-                    <div className="queue-track-controls" style={{ display: `flex`, flexDirection: `column`, alignItems: `flex-end`, justifyContent: `center` }}>
-                      <span style={{ fontSize: `10px`, color: `#888`, marginBottom: `4px`, whiteSpace: `nowrap` }}>
-                        {timeAgo(e.played_at)}
-                      </span>
-                      <div style={{ display: `flex`, gap: `4px` }}>
-                        {auth.user && (
-                          <div className="save-menu-container" style={{ position: `relative` }}>
-                            <button
-                              className="queue-star-btn"
-                              title="Añadir a Playlist"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setShowSaveMenu(showSaveMenu === `h_${t}` ? null : `h_${t}`);
-                              }}
-                            >
-                              ⭐
-                            </button>
-                            {renderSaveMenu(e, `h_${t}`)}
-                          </div>
-                        )}
-                        <button
-                          className="queue-remove-btn"
-                          title="Sonar siguiente"
-                          onClick={(ev) => handlePlayNext(e.uri, e.title, ev)}
-                          style={{ color: `#60a5fa`, marginLeft: `2px` }}
-                        >
-                          ⏭
-                        </button>
-                        <button
-                          className="queue-remove-btn"
-                          title="Reproducir"
-                          onClick={() => handlePlayTrack(e.uri, e.title)}
-                          style={{ color: `#4ade80`, marginLeft: `2px` }}
-                        >
-                          ▶
-                        </button>
-                      </div>
+                      <button
+                        className="queue-remove-btn"
+                        title="Sonar siguiente"
+                        onClick={(ev) => handlePlayNext(e.uri, e.title, ev)}
+                        style={{ color: `#60a5fa`, marginLeft: `2px` }}
+                      >
+                        ⏭
+                      </button>
+                      <button
+                        className="queue-remove-btn"
+                        title="Reproducir"
+                        onClick={() => handlePlayTrack(e.uri, e.title)}
+                        style={{ color: `#4ade80`, marginLeft: `2px` }}
+                      >
+                        ▶
+                      </button>
                     </div>
                       </>
                     )}
@@ -2661,14 +2802,16 @@ function App() {
                           </>
                         ) : (
                           <>
-                            <div className="queue-track-title" style={{ flex: 1, minWidth: 0 }}>
-                              <span style={{ opacity: 0.6, marginRight: `4px` }}>🎵</span> {e.title}
+                            {e.thumbnail && <img className="d-track-thumb" src={e.thumbnail} alt="" loading="lazy" />}
+                            <div className="d-track-text" onClick={() => handlePlayTrack(e.uri, e.title)}>
+                              <div className="d-track-title" title={e.title}>{e.title}</div>
+                              <div className="d-track-sub">{e.author || 'YouTube'}</div>
                             </div>
-                            <div className="queue-track-controls" style={{ flexShrink: 0 }}>
-                              <span style={{ fontSize: `10px`, color: `#888` }}>{formatTime(e.duration_ms)}</span>
-                              <button className="queue-remove-btn" title="Sonar siguiente" onClick={(ev) => handlePlayNext(e.uri, e.title, ev)} style={{ color: `#60a5fa`, marginLeft: `4px` }}>⏭</button>
-                              <button className="queue-remove-btn" title="Reproducir" onClick={() => handlePlayTrack(e.uri, e.title)} style={{ color: `#4ade80`, marginLeft: `4px` }}>▶</button>
-                              <button className="queue-remove-btn" title="Quitar de playlist" onClick={() => playlists.removeFromPlaylist(playlists.currentPlaylist.name, e.uri)} style={{ marginLeft: `4px` }}>X</button>
+                            <span className="d-track-dur">{formatTime(e.duration_ms)}</span>
+                            <div className="d-row-actions" style={{ display: `flex`, gap: `3px`, alignItems: `center`, flexShrink: 0 }}>
+                              <button className="queue-remove-btn" title="Sonar siguiente" onClick={(ev) => handlePlayNext(e.uri, e.title, ev)} style={{ color: `#60a5fa`, marginLeft: `2px` }}>⏭</button>
+                              <button className="queue-remove-btn" title="Reproducir" onClick={() => handlePlayTrack(e.uri, e.title)} style={{ color: `#4ade80`, marginLeft: `2px` }}>▶</button>
+                              <button className="queue-remove-btn" title="Quitar de playlist" onClick={(ev) => { ev.stopPropagation(); playlists.removeFromPlaylist(playlists.currentPlaylist.name, e.uri); }} style={{ marginLeft: `2px` }}>X</button>
                             </div>
                           </>
                         )}
@@ -2749,7 +2892,9 @@ function App() {
   {!isMobile && <div className="resize-handle" onMouseDown={startResizeQueue} onTouchStart={startResizeQueue} style={{ cursor: `col-resize`, width: `4px`, background: `var(--wmp-color-menubar-border)`, display: currentView !== 'player' ? 'none' : undefined }}></div>}
   <div id="wmp-queue-panel" className={mobileView === `queue` ? `` : `mobile-hidden`} style={{ width: isMobile ? '100%' : `${queuePanelWidth}px`, minWidth: isMobile ? 0 : `200px`, display: (currentView !== 'player' || (isMobile && mobileView !== 'queue')) ? 'none' : undefined }}>
     <div id="playlist-header" style={{ flexShrink: 0, minHeight: `32px`, boxSizing: `border-box`, display: `flex`, justifyContent: `space-between`, alignItems: `center`, paddingRight: `6px` }}>
-      <div style={{ padding: `4px`, fontSize: `11px`, fontWeight: `bold` }}>Cola de Reproducción</div>
+      <div style={{ padding: `4px`, fontSize: `11px`, fontWeight: `bold` }}>
+        Cola de Reproducción{player.queue?.length > 0 ? ` (${player.queue.length})` : ''}
+      </div>
       <div style={{ display: `flex`, gap: `4px` }}>
         {(!player.queue || player.queue.length === 0) && player.status?.has_saved_queue && auth.user && (
           <button
@@ -2794,6 +2939,7 @@ function App() {
             <li
               key={`${e.uri || e.title}_${t}`}
               draggable={!isMobile && !!auth.user}
+              className={showSaveMenu === `q_${t}` ? 'd-menu-open' : ''}
               onContextMenu={!isMobile && auth.user ? (ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -2844,18 +2990,38 @@ function App() {
                 </>
               ) : (
                 <>
-                  <div className="queue-track-title" title={e.title}>
-                    <span style={{ opacity: 0.6 }}>≡ {t + 1}.</span> {e.title}
+                  {e.thumbnail && <img className="d-track-thumb" src={e.thumbnail} alt="" loading="lazy" />}
+                  <div className="d-track-text">
+                    <div className="d-track-title" title={e.title}>
+                      <span style={{ opacity: 0.6 }}>≡ {t + 1}.</span> {e.title}
+                    </div>
+                    <div className="d-track-sub">{e.author || 'YouTube'}</div>
                   </div>
-                  <div className="queue-track-controls" style={{ display: `flex`, gap: `4px`, alignItems: `center` }}>
-                    <span style={{ fontSize: `10px` }}>{formatTime(e.duration_ms)}</span>
-                    {auth.user && (
-                      <div className="save-menu-container" style={{ position: `relative` }}>
-                        <button className="queue-star-btn" title="Añadir a Playlist" onClick={(e) => { e.stopPropagation(); setShowSaveMenu(showSaveMenu === `q_${t}` ? null : `q_${t}`); }}>⭐</button>
-                        {showSaveMenu === `q_${t}` && renderSaveMenu(e, `q_${t}`)}
-                      </div>
-                    )}
-                    <button className="queue-remove-btn" onClick={requireAuth(() => player.remove(t))}>X</button>
+                  <div className="queue-track-controls" style={{ display: `flex`, gap: `4px`, alignItems: `center`, flexShrink: 0 }}>
+                    <span className="d-track-dur">{formatTime(e.duration_ms)}</span>
+                    <div className="d-row-actions" style={{ display: `flex`, gap: `3px`, alignItems: `center` }}>
+                      {auth.user && (
+                        <button
+                          className="queue-remove-btn"
+                          title="Reproducir ahora"
+                          style={{ color: `#4ade80`, marginLeft: `2px` }}
+                          onClick={requireAuth(async (ev) => {
+                            ev.stopPropagation();
+                            await player.reorder(t, 0);
+                            await player.skip();
+                          })}
+                        >
+                          ▶
+                        </button>
+                      )}
+                      {auth.user && (
+                        <div className="save-menu-container" style={{ position: `relative` }}>
+                          <button className="queue-star-btn" title="Añadir a Playlist" onClick={(ev) => openSaveMenuAt(ev, `q_${t}`)}>⭐</button>
+                          {renderSaveMenu(e, `q_${t}`)}
+                        </div>
+                      )}
+                      <button className="queue-remove-btn" title="Quitar de la cola" onClick={requireAuth((ev) => { ev.stopPropagation(); player.remove(t); })} style={{ marginLeft: `2px` }}>X</button>
+                    </div>
                   </div>
                 </>
               )}
@@ -3457,17 +3623,59 @@ function App() {
 </>
   </div>
   {effectiveMiniMode && currentView === 'player' && (
-    <div className="mini-mode-bar">
-      <div className="mini-next-track" title={player.queue?.[0]?.title || 'Cola vacía'}>
-        <span style={{ color: '#4ade80', fontWeight: 'bold' }}>Siguiente:</span>{' '}
-        {player.queue?.[0] ? player.queue[0].title : 'Fin de la cola'}
+    <div className="mini-mode-panel">
+      <div className="mini-mode-bar">
+        <div
+          className="mini-next-track"
+          title={player.queue?.[0] ? `Siguiente: ${player.queue[0].title} (clic para saltar)` : 'Cola vacía'}
+          style={{ cursor: player.queue?.[0] ? 'pointer' : 'default' }}
+          onClick={player.queue?.[0] ? requireAuth(player.skip) : undefined}
+        >
+          <span className="mini-next-label">Siguiente:</span>{' '}
+          {player.queue?.[0] ? player.queue[0].title : 'Fin de la cola'}
+        </div>
+        <div className="mini-queue-meta">
+          <button
+            type="button"
+            className={`mini-queue-pill ${miniQueueOpen ? 'active' : ''}`}
+            onClick={() => setMiniQueueOpen((v) => !v)}
+            title="Ver próximas canciones"
+          >
+            📋 {player.queue?.length || 0} · {formatTotalDuration(totalQueueDurationMs)}
+          </button>
+          <button
+            type="button"
+            className="mini-expand-btn"
+            onClick={() => { setMiniQueueOpen(false); setIsMiniMode(false); }}
+            title="Volver al reproductor completo"
+          >
+            🗖 Expandir
+          </button>
+        </div>
       </div>
-      <div className="mini-queue-meta">
-        <span>{player.queue?.length || 0} en cola ({formatTotalDuration(totalQueueDurationMs)})</span>
-        <button className="mini-expand-btn" onClick={() => setIsMiniMode(false)} title="Volver al reproductor completo">
-          🗖 Expandir
-        </button>
-      </div>
+      {miniQueueOpen && (
+        <div className="mini-queue-drawer">
+          {!player.queue || player.queue.length === 0 ? (
+            <div className="mini-queue-empty">No hay canciones en espera</div>
+          ) : (
+            player.queue.slice(0, 5).map((item, idx) => (
+              <div
+                key={`${item.uri || item.title}_m_${idx}`}
+                className="mini-queue-item"
+                onClick={requireAuth(async () => {
+                  await player.reorder(idx, 0);
+                  await player.skip();
+                })}
+                title={`Reproducir ahora: ${item.title}`}
+              >
+                <span className="mini-queue-idx">{idx + 1}.</span>
+                <span className="mini-queue-title">{item.title}</span>
+                <span className="mini-queue-dur">{formatTime(item.duration_ms)}</span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
     </div>
   )}
   {isMobile ? (
@@ -3488,9 +3696,8 @@ function App() {
       />
     )
   ) : (
-  <div id="wmp-bottom-area" style={{ flexShrink: 0 }}>
+  <div id="wmp-bottom-area" className="d-bottom-area" style={{ flexShrink: 0 }}>
     <div id="bottom-info-bar">
-      <span id="time-current">0:00</span>
       <div id="bottom-marquee">
         <span className="marquee-track">
           {voice.voiceState === 'listening'
@@ -3502,7 +3709,56 @@ function App() {
                 : 'Hecho por: TioCriZpy'}
         </span>
       </div>
-      <span id="time-total">0:00</span>
+    </div>
+    <div id="progress-section" className="d-seek-row">
+      <span id="time-current" className="d-time">0:00</span>
+      <div className="seek-wrap">
+        {seekPreview && (
+          <div
+            className={`seek-preview ${seekPreview.dragging ? 'dragging' : ''}`}
+            style={{ left: `clamp(24px, ${seekPreview.pct}%, calc(100% - 24px))` }}
+          >
+            {formatTotalDuration(seekPreview.timeMs)}
+          </div>
+        )}
+        <input
+          type="range"
+          id="seek-slider"
+          min="0"
+          max="100"
+          step="0.1"
+          defaultValue="0"
+          onPointerDown={(e) => {
+            const el = e.currentTarget;
+            el.dataset.isSeeking = 'true';
+            seekDraggingRef.current = true;
+            try { el.setPointerCapture(e.pointerId); } catch {}
+            updateSeekPreviewFromPointer(e, true);
+          }}
+          onPointerMove={updateSeekPreviewFromPointer}
+          onChange={(e) => {
+            const el = e.currentTarget;
+            el.style.setProperty('--val', `${el.value}%`);
+            if (seekDraggingRef.current) updateSeekPreviewFromValue(el, true);
+          }}
+          onPointerUp={(e) => {
+            const el = e.currentTarget;
+            try { el.releasePointerCapture(e.pointerId); } catch {}
+            finishDesktopSeek(el);
+          }}
+          onPointerCancel={(e) => {
+            const el = e.currentTarget;
+            try { el.releasePointerCapture(e.pointerId); } catch {}
+            seekDraggingRef.current = false;
+            el.dataset.isSeeking = '';
+            setSeekPreview(null);
+          }}
+          onPointerLeave={() => {
+            if (!seekDraggingRef.current) setSeekPreview(null);
+          }}
+        />
+      </div>
+      <span id="time-total" className="d-time">0:00</span>
     </div>
     <div id="controls-row">
       <div className="play-btn-wrapper">
@@ -3549,54 +3805,67 @@ function App() {
             </svg>
           )}
         </button>
-        <div id="volume-section">
+        <div
+          id="volume-section"
+          title={`Volumen: ${localVolume !== null ? displayToRealVolume(localVolume) : (player.status?.volume ?? 100)}% (Rueda del mouse para ajustar)`}
+          onWheel={requireAuth((e) => {
+            e.preventDefault();
+            const curDisp = localVolume !== null ? Number(localVolume) : realToDisplayVolume(player.status?.volume ?? 100);
+            const delta = e.deltaY < 0 ? 4 : -4;
+            const nextDisp = Math.max(0, Math.min(100, curDisp + delta));
+            const nextReal = displayToRealVolume(nextDisp);
+            commitVolumeThrottled(nextReal);
+          })}
+        >
           <input
             type="range"
             id="volume-slider"
             min="0"
             max="100"
+            step="1"
             value={localVolume ?? realToDisplayVolume(player.status?.volume ?? 100)}
-            onMouseDown={() => {
+            onPointerDown={(e) => {
               if (!auth.user) return;
               volDraggingRef.current = true;
-              const finish = () => {
-                if (!volDraggingRef.current) return;
-                volDraggingRef.current = false;
-                const el = document.getElementById('volume-slider');
-                if (el) player.setVolume(displayToRealVolume(el.value));
-                setLocalVolume(null);
-              };
-              window.addEventListener('mouseup', finish, { once: true });
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
             }}
-            onTouchStart={() => {
-              if (!auth.user) return;
-              volDraggingRef.current = true;
-              const finish = () => {
-                if (!volDraggingRef.current) return;
-                volDraggingRef.current = false;
-                const el = document.getElementById('volume-slider');
-                if (el) player.setVolume(displayToRealVolume(el.value));
-                setLocalVolume(null);
-              };
-              window.addEventListener('touchend', finish, { once: true });
-            }}
-            onChange={requireAuth((e) => setLocalVolume(e.target.value))}
-            onMouseUp={requireAuth((e) => {
+            onChange={requireAuth((e) => {
+              const v = Number(e.target.value);
+              setLocalVolume(v);
+              commitVolumeThrottled(displayToRealVolume(v));
+            })}
+            onPointerUp={requireAuth((e) => {
               if (!volDraggingRef.current) return;
               volDraggingRef.current = false;
-              player.setVolume(displayToRealVolume(e.target.value));
+              try {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              if (volPendingTimerRef.current) {
+                clearTimeout(volPendingTimerRef.current);
+                volPendingTimerRef.current = null;
+              }
+              const real = displayToRealVolume(e.currentTarget.value);
+              player.setVolume(real);
               setLocalVolume(null);
             })}
-            onTouchEnd={requireAuth((e) => {
-              if (!volDraggingRef.current) return;
+            onPointerCancel={() => {
               volDraggingRef.current = false;
-              player.setVolume(displayToRealVolume(e.target.value));
               setLocalVolume(null);
-            })}
+            }}
             style={{ "--val": `${localVolume ?? realToDisplayVolume(player.status?.volume ?? 100)}%` }}
           />
+          <span className="volume-pct">
+            {localVolume !== null ? displayToRealVolume(localVolume) : (player.status?.volume ?? 100)}%
+          </span>
         </div>
       </div>
+      <div className="d-controls-spacer" />
       <button className={`toggle-btn ${player.status?.shuffle ? `active` : ``}`} title={player.status?.shuffle ? `Aleatorio: ON` : `Aleatorio: OFF`} onClick={requireAuth(player.toggleShuffle)}>🔀</button>
       <button className={`toggle-btn ${player.status?.repeat ? `active` : ``}`} title={player.status?.repeat ? `Repetir: ON` : `Repetir: OFF`} onClick={requireAuth(player.toggleRepeat)}>🔁</button>
       <button
@@ -3640,62 +3909,6 @@ function App() {
       >
         {wake.wakeLoading ? '⏳' : '👂'}
       </button>
-      <div id="progress-section">
-        <input
-          type="range"
-          id="seek-slider"
-          min="0"
-          max="100"
-          defaultValue="0"
-          onMouseDown={(e) => {
-            e.target.dataset.isSeeking = 'true';
-            seekDraggingRef.current = true;
-            const finish = () => {
-              if (!seekDraggingRef.current) return;
-              seekDraggingRef.current = false;
-              const el = document.getElementById('seek-slider');
-              if (!el) return;
-              el.dataset.isSeeking = '';
-              if (auth.user) {
-                const dur = Number(el.dataset.duration || 0);
-                if (dur > 0) player.seek((Number(el.value) / 100) * (dur / 1000));
-              }
-            };
-            window.addEventListener('mouseup', finish, { once: true });
-          }}
-          onTouchStart={(e) => {
-            e.target.dataset.isSeeking = 'true';
-            seekDraggingRef.current = true;
-            const finish = () => {
-              if (!seekDraggingRef.current) return;
-              seekDraggingRef.current = false;
-              const el = document.getElementById('seek-slider');
-              if (!el) return;
-              el.dataset.isSeeking = '';
-              if (auth.user) {
-                const dur = Number(el.dataset.duration || 0);
-                if (dur > 0) player.seek((Number(el.value) / 100) * (dur / 1000));
-              }
-            };
-            window.addEventListener('touchend', finish, { once: true });
-          }}
-          onChange={(e) => { e.target.style.setProperty('--val', `${e.target.value}%`); }}
-          onMouseUp={requireAuth((e) => {
-            if (!seekDraggingRef.current) return;
-            seekDraggingRef.current = false;
-            e.target.dataset.isSeeking = '';
-            const dur = Number(e.target.dataset.duration || 0);
-            if (dur > 0) player.seek((Number(e.target.value) / 100) * (dur / 1000));
-          })}
-          onTouchEnd={requireAuth((e) => {
-            if (!seekDraggingRef.current) return;
-            seekDraggingRef.current = false;
-            e.target.dataset.isSeeking = '';
-            const dur = Number(e.target.dataset.duration || 0);
-            if (dur > 0) player.seek((Number(e.target.value) / 100) * (dur / 1000));
-          })}
-        />
-      </div>
     </div>
   </div>
   )}
@@ -3720,6 +3933,7 @@ function App() {
         onToggleDeckMode={screenWake.toggleDeckMode}
         wakeSensitivity={wake.wakeSensitivity}
         onCycleSensitivity={cycleWakeSensitivity}
+        onOpenWakeCalibrator={() => setShowWakeCalibrator(true)}
         voiceFeedback={voiceFeedback}
         onToggleVoiceFeedback={toggleVoiceFeedback}
         voiceNotifications={voiceNotifications}
@@ -3766,6 +3980,13 @@ function App() {
     </div>
   )}
   
+  <WakeCalibratorModal
+    open={showWakeCalibrator}
+    onClose={() => setShowWakeCalibrator(false)}
+    wake={wake}
+    onToast={showToast}
+  />
+
   <div className={`toast-notification ${toast ? `visible` : ``}`}>
     {toast}
   </div>

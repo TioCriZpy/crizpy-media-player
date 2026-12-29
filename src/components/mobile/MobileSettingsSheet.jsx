@@ -18,6 +18,7 @@ export function MobileSettingsSheet({
   onToggleDeckMode,
   wakeSensitivity,
   onCycleSensitivity,
+  onOpenWakeCalibrator,
   voiceFeedback,
   onToggleVoiceFeedback,
   voiceNotifications,
@@ -26,7 +27,7 @@ export function MobileSettingsSheet({
   onRestoreQueue,
 }) {
   const realVol = status?.volume ?? 100;
-  const sensLabel = wakeSensitivity === 'alta' ? 'Alta' : wakeSensitivity === 'ruidoso' ? 'Ruidoso' : 'Normal';
+  const sensLabel = wakeSensitivity === 'alta' ? 'Alta' : wakeSensitivity === 'ruidoso' ? 'Ruidoso' : wakeSensitivity === 'custom' ? 'Custom' : 'Normal';
 
   return (
     <MobileSheet open={open} title="Controles y ajustes" onClose={onClose}>
@@ -95,6 +96,12 @@ export function MobileSettingsSheet({
           <span>🎚️</span>
           <span>Sensibilidad &quot;Ok CriZpy&quot;: {sensLabel}</span>
         </button>
+        {onOpenWakeCalibrator && (
+          <button type="button" className="m-action-row" onClick={() => { onClose(); onOpenWakeCalibrator(); }}>
+            <span>🎛️</span>
+            <span>Calibrar &quot;Ok CriZpy&quot; (mic y Whisper)</span>
+          </button>
+        )}
         <button type="button" className="m-action-row" onClick={onToggleVoiceFeedback}>
           <span>🗣️</span>
           <span>Respuesta hablada (TTS): {voiceFeedback ? 'ON' : 'OFF'}</span>

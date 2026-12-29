@@ -1,4 +1,16 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
+
+function formatPreviewTime(ms) {
+  if (!ms || ms < 0) return '0:00';
+  const totalSeconds = Math.floor(ms / 1000);
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  if (h > 0) {
+    return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
 
 export function MobileControls({
   isPlaying,
@@ -15,10 +27,22 @@ export function MobileControls({
   onOpenSettings,
 }) {
   const seekDraggingRef = useRef(false);
+  const [seekPreview, setSeekPreview] = useState(null); // { pct, timeMs, dragging } | null
+
+  const updatePreview = (el, dragging) => {
+    const dur = Number(el?.dataset?.duration || 0);
+    if (dur <= 0) {
+      setSeekPreview(null);
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, Number(el.value)));
+    setSeekPreview({ pct, timeMs: (pct / 100) * dur, dragging });
+  };
 
   const finishSeek = (el) => {
     if (!seekDraggingRef.current) return;
     seekDraggingRef.current = false;
+    setSeekPreview(null);
     if (!el) return;
     el.dataset.isSeeking = '';
     const dur = Number(el.dataset.duration || 0);
@@ -31,31 +55,74 @@ export function MobileControls({
     <footer className="m-controls">
       <div className="m-seek-row">
         <span id="time-current" className="m-time">0:00</span>
-        <input
-          type="range"
-          id="seek-slider"
-          className="m-seek-slider"
-          min="0"
-          max="100"
-          defaultValue="0"
-          onMouseDown={(e) => {
-            e.currentTarget.dataset.isSeeking = 'true';
-            seekDraggingRef.current = true;
-            const el = e.currentTarget;
-            window.addEventListener('mouseup', () => finishSeek(el), { once: true });
-          }}
-          onTouchStart={(e) => {
-            e.currentTarget.dataset.isSeeking = 'true';
-            seekDraggingRef.current = true;
-            const el = e.currentTarget;
-            window.addEventListener('touchend', () => finishSeek(el), { once: true });
-          }}
-          onChange={(e) => {
-            e.currentTarget.style.setProperty('--val', `${e.currentTarget.value}%`);
-          }}
-          onMouseUp={(e) => finishSeek(e.currentTarget)}
-          onTouchEnd={(e) => finishSeek(e.currentTarget)}
-        />
+        <div className="seek-wrap">
+          {seekPreview && (
+            <div
+              className={`seek-preview ${seekPreview.dragging ? 'dragging' : ''}`}
+              style={{ left: `clamp(26px, ${seekPreview.pct}%, calc(100% - 26px))` }}
+            >
+              {formatPreviewTime(seekPreview.timeMs)}
+            </div>
+          )}
+          <input
+            type="range"
+            id="seek-slider"
+            className="m-seek-slider"
+            min="0"
+            max="100"
+            step="0.1"
+            defaultValue="0"
+            onPointerDown={(e) => {
+              const el = e.currentTarget;
+              el.dataset.isSeeking = 'true';
+              seekDraggingRef.current = true;
+              try { el.setPointerCapture(e.pointerId); } catch {}
+              const dur = Number(el.dataset.duration || 0);
+              const rect = el.getBoundingClientRect();
+              if (dur > 0 && rect.width > 0) {
+                const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+                setSeekPreview({ pct, timeMs: (pct / 100) * dur, dragging: true });
+              }
+            }}
+            onPointerMove={(e) => {
+              const el = e.currentTarget;
+              if (seekDraggingRef.current) {
+                updatePreview(el, true);
+                return;
+              }
+              if (e.pointerType !== 'mouse') return;
+              const dur = Number(el.dataset.duration || 0);
+              if (dur <= 0) {
+                setSeekPreview(null);
+                return;
+              }
+              const rect = el.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+              setSeekPreview({ pct, timeMs: (pct / 100) * dur, dragging: false });
+            }}
+            onChange={(e) => {
+              const el = e.currentTarget;
+              el.style.setProperty('--val', `${el.value}%`);
+              if (seekDraggingRef.current) updatePreview(el, true);
+            }}
+            onPointerUp={(e) => {
+              const el = e.currentTarget;
+              try { el.releasePointerCapture(e.pointerId); } catch {}
+              finishSeek(el);
+            }}
+            onPointerCancel={(e) => {
+              const el = e.currentTarget;
+              try { el.releasePointerCapture(e.pointerId); } catch {}
+              seekDraggingRef.current = false;
+              el.dataset.isSeeking = '';
+              setSeekPreview(null);
+            }}
+            onPointerLeave={() => {
+              if (!seekDraggingRef.current) setSeekPreview(null);
+            }}
+          />
+        </div>
         <span id="time-total" className="m-time">0:00</span>
       </div>
 
